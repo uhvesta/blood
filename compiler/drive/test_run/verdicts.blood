@@ -1009,9 +1009,24 @@ priv fn k2_tier_verdict_cacheable(tier: blood.query.TestTier) -> bool needs { st
     tier.cacheable() || ((tier is .RunDependent) && blood.drive_core.env_text("BLOOD_CACHE_RUN_DEPENDENT") == "1")
 }
 
+/// Whether the user declared the test `name` sealed off from the machine: it holds one of the
+/// comma-separated parts of `BLOOD_CACHE_HERMETIC`. Such a test is host-effectful to the
+/// classifier only because of what its in-memory stand-ins are built from (`std.sys.MemFs` keeps
+/// its files behind a lock). Its verdict is still keyed on all the code it reaches.
+priv fn k2_declared_hermetic(name: str) -> bool needs { std.os.Libc } {
+    for part in std.text.split(blood.drive_core.env_text("BLOOD_CACHE_HERMETIC"), ",") {
+        if part != "" && name.contains(part) { return true }
+    }
+    false
+}
+
+priv fn k2_verdict_cacheable(tier: blood.query.TestTier, name: str) -> bool needs { std.os.Libc } {
+    k2_tier_verdict_cacheable(tier) || ((tier is .HostEffectful) && k2_declared_hermetic(name))
+}
+
 /// One cone that may answer from memory: cacheable tier, no process state, no fibers, a real span.
 fn k2_verdict_cone(t: blood.runner.SelectedTest) -> bool needs { std.os.Libc } {
-    k2_tier_verdict_cacheable(t.cone.tier) && !t.process && !t.abi.uses_fibers && t.span.count > 0 && t.engine is .Vm | .Native &&
+    k2_verdict_cacheable(t.cone.tier, t.name) && (!t.process || k2_declared_hermetic(t.name)) && !t.abi.uses_fibers && t.span.count > 0 && t.engine is .Vm | .Native &&
         !t.effective_release() && !t.effective_guard().enabled() && !t.sanitizer.is_enabled()
 }
 
@@ -1996,7 +2011,7 @@ priv fn k2_verdict_is_hex2(s: str) -> bool {
 }
 
 fn k2_choice_cacheable(c: K2Choice) -> bool needs { std.os.Libc } {
-    c.tier is .Some(tier) && k2_tier_verdict_cacheable(tier) && !c.process && !c.fibers && c.name != ""
+    c.tier is .Some(tier) && k2_verdict_cacheable(tier, c.name) && (!c.process || k2_declared_hermetic(c.name)) && !c.fibers && c.name != ""
 }
 
 /// Evict cached verdict rows whose recorded test `name` belongs to a failing cacheable choice (or

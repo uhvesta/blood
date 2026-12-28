@@ -2983,7 +2983,8 @@ priv fn library_keys_changed(
                 }
             }
         }
-        if key.kind is .Candidates && (cache.ordinals.find(.Guard(key)) ?? 1) != 0 { return true }
+        if key.kind is .Candidates && (cache.ordinals.find(.Guard(key)) ?? 1) != 0 &&
+            !(request.scope is .Roots(_) && std_only_adds_traits(mut owner, view.fence, key)) { return true }
     }
     false
 }
