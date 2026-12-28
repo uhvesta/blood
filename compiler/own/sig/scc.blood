@@ -188,6 +188,18 @@ priv fn sg_base_matches(base: SgMemberBase, seed_members: [u64], seed_gen: [u64]
     true
 }
 
+/// Move every base whose seed generations have moved on into `trash`. `seed_gen` only ever
+/// advances, so such a base can never match again: it is a dead copy of its member's graph and
+/// domains that would otherwise live until that member's next solve replaces it.
+priv fn sg_retire_stale_bases(preps: [SgMemberPrep], seed_gen: [u64], mut bases: Vec<Option<SgMemberBase>>, mut trash: Vec<Option<SgMemberBase>>) {
+    for i: u64 in 0..bases.len() {
+        if bases[i] is Option.Some { value: base } && !sg_base_matches(base, preps[i].seed_members.view_of(), seed_gen) {
+            let stale = std.mem.replace<Option<SgMemberBase>>(mut bases[i], Option<SgMemberBase>.None)
+            trash.push(move stale)
+        }
+    }
+}
+
 priv fn sg_collect_seed_gens(seed_members: [u64], seed_gen: [u64]) -> Option<Vec<u64>> {
     let out: Vec<u64> = Vec.with_capacity(seed_members.len())
     for m in seed_members {
@@ -1193,11 +1205,13 @@ priv fn solve_scc_sigs_with_options(members: Vec<SccMemberInput>, width: u64, fa
                                 if commit_joined(i, move joined, ws_active, jslots[j].prev_active, false, phase, readers[i], mut cur, mut seed_gen, mut dirty, mut held, mut join_needed, mut last_join_phase, mut last_join_widen, mut trash) { changed = true }
                             }
                         }
+                        sg_retire_stale_bases(preps.view_of(), seed_gen.view_of(), mut bases, mut base_trash)
                         if trash.len() >= SCC_PAR_MIN { sg_drop_solved(mut trash, width) }
                         if base_trash.len() >= SCC_PAR_MIN { sg_drop_opts<SgMemberBase>(mut base_trash, width) }
                         blo = bhi
                     }
                 }
+                sg_retire_stale_bases(preps.view_of(), seed_gen.view_of(), mut bases, mut base_trash)
                 if trash.len() > 0 { sg_drop_solved(mut trash, width) }
                 if base_trash.len() > 0 { sg_drop_opts<SgMemberBase>(mut base_trash, width) }
             }
