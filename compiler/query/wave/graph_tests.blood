@@ -1466,16 +1466,16 @@ test "obs_unindexed: compact_memo matches serial through fresh reads, seen rever
             let oid2 = observe_tabled(mut f_cert, mut obs_cert, false, r_a, r_out, mut last_c)?
             assert oid1 == oid2 && f_cert.ordinals.from_ord.len() == 2u64
 
-            // `reserve_cold` sizes `slots` for indexed entries (4 * n) instead of observations (16 * n).
+            // The cold reservation sizes `slots` for indexed entries (4 * n) instead of observations (16 * n).
             let c_idx = engine_fresh(pin, request)
             let w_idx = wave_empty(request.domains)
             w_idx.reconcile = true
-            reserve_cold(mut c_idx, mut w_idx, COLD_RESERVE_MIN)
+            reserve_tables(mut c_idx, mut w_idx, COLD_RESERVE_MIN)
             let c_un = engine_fresh(pin, request)
             c_un.ordinals.obs_unindexed = true
             let w_un = wave_empty(request.domains)
             w_un.reconcile = true
-            reserve_cold(mut c_un, mut w_un, COLD_RESERVE_MIN)
+            reserve_tables(mut c_un, mut w_un, COLD_RESERVE_MIN)
             assert c_idx.ordinals.slots.len() == 32_768u64 && c_un.ordinals.slots.len() == 8_192u64 && c_un.ordinals.indexed_count == 0u64
         }
     }

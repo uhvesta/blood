@@ -143,6 +143,20 @@ priv fn qv2_last_segment(name: str) -> str {
     name[i..name.len].clone()
 }
 
+/// Whether every declaration already in a born namespace, or below one, belongs to the single
+/// package of the born files. A namespace another package holds, such as a mounted library's,
+/// takes the full bind.
+priv fn qv2_born_spaces_owned(decls: [V2Decl], born: [V2Decl], pkgs: view Vec<blood.PkgMeta>, spaces: Set<str>, max_space_len: u64) -> bool {
+    if born.len() == 0 { return true }
+    let owner = blood.ingest.pkg_id_of_path(pkgs, born[0].path)
+    for b in born { if blood.ingest.pkg_id_of_path(pkgs, b.path) != owner { return false } }
+    for d in decls {
+        if !qv2_matches_dot_set(d.name.ns, spaces, max_space_len) && !qv2_matches_dot_set(d.lexical, spaces, max_space_len) { continue }
+        if blood.ingest.pkg_id_of_path(pkgs, d.path) != owner { return false }
+    }
+    true
+}
+
 /// Whether names born in added or edited files leave every unedited file binding as it did. Every
 /// declaration first claims its complete display name as a cold stage does
 /// (`claim_declaration`): a test title or an impl marker reserves its joined spelling, so
@@ -161,7 +175,7 @@ priv fn qv2_last_segment(name: str) -> str {
 /// under a companion spelling, and may not name another born name's namespace.
 ///
 /// Under `join`, born plain functions whose labels nothing else uses may also share a namespace
-/// with unedited declarations. No declaration may still spell that namespace itself, so it owns
+/// with unedited declarations of their own package. No declaration may still spell that namespace itself, so it owns
 /// no nominal or trait and the born function answers no method bucket.
 priv fn qv2_born_fresh(
     decls: Vec<V2Decl>, born: Vec<V2Decl>, pkgs: Vec<blood.PkgMeta>, edited: Set<str> = Set.new(),
@@ -215,6 +229,7 @@ priv fn qv2_born_fresh(
         if qv2_matches_dot_set(space, fulls, max_full_len) { return false }
     }
     let joined = join && qv2_born_labels_unused(decls.view_of(), born.view_of())
+        && qv2_born_spaces_owned(decls.view_of(), born.view_of(), pkgs, spaces, max_space_len)
     for d in decls {
         let in_edited = edited.len() != 0 && edited.contains(d.path)
         if !in_edited && !joined {
