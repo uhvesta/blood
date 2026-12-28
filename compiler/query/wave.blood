@@ -2901,7 +2901,11 @@ priv fn reserve_cold(mut cache: Cache, mut wave: Wave, roots: u64) {
     // `BLOOD_EFFICIENT`: grow on demand instead, holding no more than the wave fills.
     let efficient: str = provide { std.sys.SystemEnv } { std.sys.env_knob("EFFICIENT") } ?? ""
     if efficient.trim() != "" && !blood.drive_core.env_value_disabled(efficient.trim()) { return }
-    let n = std.num.min(roots, COLD_RESERVE_ROOTS)
+    reserve_tables(mut cache, mut wave, std.num.min(roots, COLD_RESERVE_ROOTS))
+}
+
+/// The capacities `reserve_cold` takes for `n` roots.
+priv fn reserve_tables(mut cache: Cache, mut wave: Wave, n: u64) {
     wave.produced.reserve(4 * n)
     wave.computed.reserve(4 * n)
     wave.memo.digests.reserve(8 * n)
