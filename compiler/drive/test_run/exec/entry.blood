@@ -533,7 +533,7 @@ priv fn k2_is_retryable_superseded_refusal(why: str) -> bool {
         || why == qv2_query_fault_text(.Cache(.Stale))
 }
 
-priv fn k2_choice_executed_unreplayable_effects(c: K2Choice) -> bool {
+priv fn k2_choice_executed_unreplayable_effects(c: K2Choice) -> bool needs { std.os.Libc } {
     if c.executed_unreplayable { return true }
     if c.cached || c.observation is .None { return false }
     !k2_choice_cacheable(c)
@@ -544,7 +544,7 @@ priv fn k2_choice_executed_unreplayable_effects(c: K2Choice) -> bool {
 /// picks whose observable side effects must not be repeated, at least one refusal, and every
 /// refusal on `r.refusals` and `r.choices` is a retryable superseded/stale-cache refusal.
 /// `r.exclusions` holds non-refusal filter/skip notices and is intentionally not treated as a refusal.
-priv fn k2_receipt_was_superseded(r: K2Receipt) -> bool {
+priv fn k2_receipt_was_superseded(r: K2Receipt) -> bool needs { std.os.Libc } {
     if r.failed != 0 || r.retry_vetoed { return false }
     let saw_superseded = false
     for n in r.refusals {

@@ -769,7 +769,7 @@ priv fn restore_output_operand(
 /// foreign `seed_parent` `.ReadOnly` wave). Shared with `scan_link_prior` so both stay in sync.
 priv fn may_compact_memos(cache: Cache, wave: Wave) -> bool {
     !(cache.mode is .Cold) &&
-        (!(wave.publication is .ReadOnly) || (cache.seed_parent && cache.foreign))
+        (!(wave.publication is .ReadOnly) || cache.seed_parent)
 }
 
 /// Walk a prior `.Link` memo once: when `restore` is set and operands are present, restore
@@ -3342,13 +3342,16 @@ fn run_wave_seeded<S: blood_core.Stage<WaveRecorder> + std.Copy>(mut cache: Cach
             wave.reconcile = true
         }
         .Changes { base, touched, events, .. } => {
-            let .Some(seal) = cache.parent else { fail QueryFault.Cache(.Stale) }
-            let accepted = owner.owner()
-            let parent_ok = seal.pin.fence == accepted || (cache.ancestor &&
-                seal.pin.fence.scope == accepted.scope &&
-                seal.pin.fence.generation.value < accepted.generation.value &&
-                owner.view().version(base) == .Some(seal.pin.snapshot))
-            if !parent_ok || base != seal.pin.fence.head { fail QueryFault.Cache(.Stale) }
+            if cache.parent is .Some(seal) {
+                let accepted = owner.owner()
+                let parent_ok = seal.pin.fence == accepted || (cache.ancestor &&
+                    seal.pin.fence.scope == accepted.scope &&
+                    seal.pin.fence.generation.value < accepted.generation.value &&
+                    owner.view().version(base) == .Some(seal.pin.snapshot))
+                if !parent_ok || base != seal.pin.fence.head { fail QueryFault.Cache(.Stale) }
+            } else if !cache.seed_parent || base != owner.owner().head {
+                fail QueryFault.Cache(.Stale)
+            }
             events_empty = events.len() == 0
             delta_empty = base == pin.fence.head && touched.len() == 0 && events_empty
             for event in events {
@@ -3492,7 +3495,7 @@ fn run_wave_seeded<S: blood_core.Stage<WaveRecorder> + std.Copy>(mut cache: Cach
         (cache.options_changed || cache.instance_changed)
     let target_dirty = seed_target_dirty || (!wave.selection && cache.parent is .Some(_) && !(cache.mode is .Cold) &&
         (cache.options_changed || cache.instance_changed) &&
-        (wave.publication is .WhenClean || (cache.seed_parent && cache.foreign)))
+        (wave.publication is .WhenClean || cache.seed_parent))
     // When every `.Selection` root is deleted in the delta, `seeds` filters to 0
     // while cached sibling reverse readers still need `mark_readers`/`retire_skipped`
     // before a `.WhenClean` seal advances the pin.
@@ -3552,7 +3555,7 @@ fn run_wave_seeded<S: blood_core.Stage<WaveRecorder> + std.Copy>(mut cache: Cach
     if wave.selection && wave.publication is .WhenClean && cache.parent is .Some && wave.issues.len() == 0 && wave.invalidated.len() != 0 {
         try { retire_skipped(mut cache, mut wave)? } catch { fault => fail QueryFault.Cache(fault) }
     }
-    let seed_retire = wave.publication is .ReadOnly && cache.seed_parent && cache.foreign && wave.clean_at_parent.len() != 0
+    let seed_retire = wave.publication is .ReadOnly && cache.seed_parent && wave.clean_at_parent.len() != 0
     if target_dirty && wave.target_affected.len() != 0 && wave.issues.len() == 0 && wave.gap is .None &&
         (wave.publication is .WhenClean || seed_retire) {
         let was_ro = cache.read_only
