@@ -112,6 +112,35 @@ priv fn qv2_label_hits_segments(label: str, heads: Set<str>, inner: Set<str>) ->
     false
 }
 
+/// Whether every born declaration is a plain function whose label nothing else answers to: no
+/// other declaration or born name ends in it, and it is no prelude, implicit or quote spelling.
+/// A written path reaches such a name only by that label, so no sealed lookup can have hit it.
+priv fn qv2_born_labels_unused(decls: [V2Decl], born: [V2Decl]) -> bool {
+    let prelude = blood.resolve.std_prelude()
+    let labels = Set.new<str>()
+    for b in born {
+        if b.is_test || !qv2_ident_label(b.name.label) || prelude.contains_str(b.name.label) { return false }
+        if !labels.insert(b.name.label.clone()) { return false }
+    }
+    for name in prelude.values_view() { if labels.contains_str(qv2_last_segment(name)) { return false } }
+    for name in blood.resolve.implicit_std_names() { if labels.contains_str(qv2_last_segment(name)) { return false } }
+    for name in blood.resolve.quote_std_names() { if labels.contains_str(qv2_last_segment(name)) { return false } }
+    for d in decls {
+        if d.is_test || d.key is .Impl { continue }
+        if labels.contains_str(qv2_last_segment(d.name.label)) { return false }
+    }
+    true
+}
+
+priv fn qv2_last_segment(name: str) -> str {
+    let i = name.len
+    while i > 0 {
+        if name.byte(i - 1) == '.' { break }
+        i -= 1
+    }
+    name[i..name.len].clone()
+}
+
 /// Whether names born in added or edited files leave every unedited file binding as it did. Every
 /// declaration first claims its complete display name as a cold stage does
 /// (`claim_declaration`): a test title or an impl marker reserves its joined spelling, so
@@ -128,8 +157,13 @@ priv fn qv2_label_hits_segments(label: str, heads: Set<str>, inner: Set<str>) ->
 /// text and an impl has no callable name). A born name binds in its own namespace block, may
 /// not be an implicit, quote or prelude target, may not live in a builtin dot namespace or
 /// under a companion spelling, and may not name another born name's namespace.
+///
+/// Under `join`, born plain functions whose labels nothing else uses may also share a namespace
+/// with unedited declarations. No declaration may still spell that namespace itself, so it owns
+/// no nominal or trait and the born function answers no method bucket.
 priv fn qv2_born_fresh(
     decls: Vec<V2Decl>, born: Vec<V2Decl>, pkgs: Vec<blood.PkgMeta>, edited: Set<str> = Set.new(),
+    join: bool = false,
 ) -> bool {
     let claims = blood.ingest.Declarations {}
     for d in decls {
@@ -178,9 +212,10 @@ priv fn qv2_born_fresh(
     for space in spaces.items_view() {
         if qv2_matches_dot_set(space, fulls, max_full_len) { return false }
     }
+    let joined = join && qv2_born_labels_unused(decls.view_of(), born.view_of())
     for d in decls {
         let in_edited = edited.len() != 0 && edited.contains(d.path)
-        if !in_edited {
+        if !in_edited && !joined {
             if qv2_matches_dot_set(d.name.ns, spaces, max_space_len) { return false }
             if d.lexical != d.name.ns && qv2_matches_dot_set(d.lexical, spaces, max_space_len) {
                 return false
@@ -201,6 +236,10 @@ priv fn qv2_born_fresh(
             if same_single_space { continue }
         }
         if qv2_held_hits_segments(held, heads, inner) { return false }
+        if joined {
+            if spaces.contains_str(held) || heads.contains_str(held) { return false }
+            continue
+        }
         // Multi-segment proper prefixes already match `inner` at their second segment, so only
         // single-segment proper prefixes (all recorded in `heads`) remain.
         if qv2_matches_dot_set(held, spaces, max_space_len) || heads.contains_str(held) {
@@ -1346,7 +1385,7 @@ priv fn checkout_edit_build_draft(
     }
     if born_decls.len() != 0 {
         let edited_paths = qv2_edited_paths(delta_files)
-        if !qv2_born_fresh(decls, born_decls, delta_files.pkgs, edited_paths) { return .None }
+        if !qv2_born_fresh(decls, born_decls, delta_files.pkgs, edited_paths, true) { return .None }
     }
     edited.capture(move cand)
     .Some(CheckoutEditDraft {

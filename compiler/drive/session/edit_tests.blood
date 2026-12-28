@@ -1592,3 +1592,66 @@ test "checkout_edit updates const and struct forms in place without full restage
         }
     }
 }
+
+test "qv2_born_fresh joins a shared namespace only under unused labels" {
+    let held = V2Decl { path: "src/a.blood", ..qv2e_held("app", "entry") }
+    let added = qv2e_born("app", "added")
+    assert !qv2_born_fresh([held.clone()], [added.clone()], [])
+    assert qv2_born_fresh([held.clone()], [added.clone()], [], Set.new(), true)
+
+    // Another declaration ends in the label, at any depth.
+    let same = V2Decl { path: "src/b.blood", ..qv2e_held("other", "T.added") }
+    assert !qv2_born_fresh([held.clone(), same], [added.clone()], [], Set.new(), true)
+
+    // A declaration spelling the namespace could own a method bucket.
+    let owner = V2Decl { path: "src/b.blood", ..qv2e_held("", "app") }
+    assert !qv2_born_fresh([held.clone(), owner], [added], [], Set.new(), true)
+
+    // A prelude spelling.
+    assert !qv2_born_fresh([held], [qv2e_born("app", "Some")], [], Set.new(), true)
+}
+
+test "checkout_edit adds a function to a shared namespace without full restage" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = std.os.temp_dir(sse_tmp(), "qv2-add-shared")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/ws"
+        std.os.mkdir_all("$root/app/src")?
+        qv2e_write("$root/workspace.blood", "Workspace { members: [\"app\"] }\n")?
+        qv2e_write("$root/app/package.blood", "Package { name: \"app\", src: \"src\" }\n")?
+        let edited = "$root/app/src/main.blood"
+        qv2e_write("$root/app/src/other.blood", "namespace app\npub fn other() -> u8 { 1u8 }\n")?
+        let v1 = "namespace app\npub fn entry() -> u8 { other() }\n"
+        qv2e_write(edited, v1)?
+
+        let db = "$dir/db"
+        let inv = qv2e_check_inv(db)
+        let id = blood.emit.BinaryIdentity.from_hash(blood.Hash { a: 71, b: 72, c: 73, d: 74 }, "")?
+        let off = blood.drive_core.RunProfile.off()
+        let warm = blood.drive_core.env_text("BLOOD_QUERY_V2_COLD") != "1"
+        let lib = QueryStd {}
+        let fb_ord = blood.drive_core.ProfileStage.FallbackFullStage.wire_ordinal()
+        assert qv2_run(inv, root, mut lib, id, mut off)?.code == 0u8
+
+        // A broken addition is refused from the fast path, on every run.
+        qv2e_write(edited, "${v1}fn probe() -> u8 { \"x\" }\n")?
+        let cold = qv2_run(qv2e_check_inv("$dir/c-bad"), root, mut lib, id, mut off)?
+        assert cold.code != 0u8
+        for _ in 0..2 {
+            let p_bad = qv2_test_profile()
+            let bad = qv2_run(inv, root, mut lib, id, mut p_bad)?
+            assert bad.code == cold.code
+            assert bad.text == cold.text
+            if warm { assert p_bad.stats[fb_ord].calls == 0 }
+        }
+
+        // The fixed addition publishes the catalog a cold check does.
+        qv2e_write(edited, "${v1}fn probe() -> u8 { 2u8 }\n")?
+        let p_ok = qv2_test_profile()
+        assert qv2_run(inv, root, mut lib, id, mut p_ok)?.code == 0u8
+        if warm { assert p_ok.stats[fb_ord].calls == 0 }
+        let c_db = "$dir/c-ok"
+        assert qv2_run(qv2e_check_inv(c_db), root, mut lib, id, mut off)?.code == 0u8
+        assert_accepted_key_eq(db, c_db)?
+    }
+}
