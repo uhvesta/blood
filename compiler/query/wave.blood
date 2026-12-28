@@ -4910,6 +4910,32 @@ fn ReadyFrontier.children(mut f: ReadyFrontier, wave: Wave, link: u64, dep: bloo
     }
 }
 
+/// Replay what a demanded std instance calls, transitively. A close walk reads that whole
+/// closure and would otherwise block and restart once per call depth. `replay_std` serves only
+/// proven rows, so this changes no answer. A callee that already has a claim is left to it.
+priv fn ReadyFrontier.replay_std_callees(f: ReadyFrontier, mut cache: Cache, mut wave: Wave, root: blood_core.Product) needs { std.sys.Fs } fails { QueryFault } {
+    let todo: Vec<blood_core.Product> = [root]
+    let at: u64 = 0
+    while at < todo.len() {
+        let p = todo[at]
+        at += 1
+        let decoded: Option<Vec<UnitCall>> = .None
+        let _ = wave_computed_with(wave, p, |rows: [blood_core.Output]| {
+            for out in rows {
+                if !(out.facet is .Calls) { continue }
+                if out.answer is .Ready(bytes) { decoded = decode_unit_calls(bytes.view_of()) }
+                break
+            }
+        })
+        let .Some(calls) = move decoded else { continue }
+        for call in calls {
+            let dep = call.key.instance()
+            if f.index.contains(dep) || wave.scheduled.contains(dep) { continue }
+            if replay_std(mut cache, mut wave, dep)? { todo.push(dep) }
+        }
+    }
+}
+
 /// Claims wake only when their entire demand batch has settled. A replay,
 /// a recursive solve and a worker proposal all append to the same log.
 fn ReadyFrontier.wake(mut f: ReadyFrontier, wave: Wave) fails { QueryFault } {
@@ -5735,7 +5761,11 @@ priv fn frontier_tasks<S: blood_core.Stage<WaveRecorder>>(mut f: ReadyFrontier, 
         if wave.computed.contains(p) || f.todo[i].kind is .Dropped { f.at[band] += 1; continue }
         // A mounted std prefix answers before any worker claim. Replay is
         // cold-only and the task still runs through the same admission path.
-        if !f.todo[i].started && replay_std(mut cache, mut wave, p)? { f.at[band] += 1; continue }
+        if !f.todo[i].started && replay_std(mut cache, mut wave, p)? {
+            if p.phase is .Instance { f.replay_std_callees(mut cache, mut wave, p)? }
+            f.at[band] += 1
+            continue
+        }
         // On a ranked warm wave, hold claims above `f.rank_cap` so lower-rank invalidated
         // products settle first and advance `clean_prefix` before `replay_claim` or
         // `filter_warm_hints` walks an unchanged transitive cone.
