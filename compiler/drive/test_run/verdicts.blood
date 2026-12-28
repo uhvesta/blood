@@ -1005,9 +1005,13 @@ fn k2_verdicts_for(inv: CliInvocation, req: TestRequest, identity: blood.emit.Bi
     }
 }
 
+priv fn k2_tier_verdict_cacheable(tier: blood.query.TestTier) -> bool needs { std.os.Libc } {
+    tier.cacheable() || ((tier is .RunDependent) && blood.drive_core.env_text("BLOOD_CACHE_RUN_DEPENDENT") == "1")
+}
+
 /// One cone that may answer from memory: cacheable tier, no process state, no fibers, a real span.
-fn k2_verdict_cone(t: blood.runner.SelectedTest) -> bool {
-    t.cone.tier.cacheable() && !t.process && !t.abi.uses_fibers && t.span.count > 0 && t.engine is .Vm | .Native &&
+fn k2_verdict_cone(t: blood.runner.SelectedTest) -> bool needs { std.os.Libc } {
+    k2_tier_verdict_cacheable(t.cone.tier) && !t.process && !t.abi.uses_fibers && t.span.count > 0 && t.engine is .Vm | .Native &&
         !t.effective_release() && !t.effective_guard().enabled() && !t.sanitizer.is_enabled()
 }
 
@@ -1982,8 +1986,17 @@ fn k2_verdict_remove(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-fn k2_choice_cacheable(c: K2Choice) -> bool {
-    c.tier is .Some(tier) && tier.cacheable() && !c.process && !c.fibers && c.name != ""
+priv fn k2_verdict_is_hex2(s: str) -> bool {
+    if s.len() != 2u64 { return false }
+    for i in 0..2u64 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+fn k2_choice_cacheable(c: K2Choice) -> bool needs { std.os.Libc } {
+    c.tier is .Some(tier) && k2_tier_verdict_cacheable(tier) && !c.process && !c.fibers && c.name != ""
 }
 
 /// Evict cached verdict rows whose recorded test `name` belongs to a failing cacheable choice (or
@@ -2002,7 +2015,7 @@ fn k2_verdict_revoke_failed_choices(
     choices: Vec<K2Choice>,
     extra_targets: Vec<(str, str)>,
     no_cache: bool,
-) needs { std.sys.Fs } {
+) needs { std.os.Libc, std.sys.Fs } {
     let names = Set.new<str>()
     let targets: Vec<(str, str)> = []
     let seen_targets = Set.new<str>()
@@ -2395,7 +2408,7 @@ priv fn k2_verdicts_cohort_proof_capture(
     eligible_ids: [blood_core.DefId],
     eligible_tests: [blood.runner.SelectedTest],
     picked_ids: Set<blood_core.DefId>,
-) -> NativeProofCapture {
+) -> NativeProofCapture needs { std.os.Libc } {
     if !k2_verdicts_can_capture_native(disk, h) || k2_native_spec_is_empty(native) { return .Off }
     match h.verdicts {
         .Off => .Off

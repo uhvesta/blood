@@ -403,7 +403,7 @@ fn k2_seed_ring_reconcile_rerun(
     rerun.clone()
 }
 
-priv fn k2_note_extra_revoke(mut h: K2TestHost, c: K2Choice, stop: blood.runner.TestStop) {
+priv fn k2_note_extra_revoke(mut h: K2TestHost, c: K2Choice, stop: blood.runner.TestStop) needs { std.os.Libc } {
     if !(stop is .Failed | .Timeout | .Crash) { return }
     if !(h.verdicts is .On(store) && store.access is .RevokeOnly { .. }) { return }
     if k2_choice_cacheable(c) { h.extra_revoke_choices.push((c.id.clone(), c.name.clone())) }
@@ -419,7 +419,7 @@ fn k2_record_refusal_and_evict(
     refusal_text: str,
     evict_obs: blood.runner.TestObservation,
     mut r: K2Receipt,
-) needs { std.sys.Fs } {
+) needs { std.os.Libc, std.sys.Fs } {
     if !(evict_obs.stop is .Complete) { r.retry_vetoed = true }
     r.choices[item.choice_idx].refusal = .Some(refusal_text.clone())
     r.choices[item.choice_idx].observation = .None
