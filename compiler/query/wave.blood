@@ -886,7 +886,7 @@ priv fn restore_output_operand(
 /// foreign `seed_parent` `.ReadOnly` wave). Shared with `scan_link_prior` so both stay in sync.
 priv fn may_compact_memos(cache: Cache, wave: Wave) -> bool {
     !(cache.mode is .Cold) &&
-        (!(wave.publication is .ReadOnly) || cache.seed_parent)
+        (!(wave.publication is .ReadOnly) || (cache.seed_parent && (cache.foreign || cache.persist_waves)))
 }
 
 /// Walk a prior `.Link` memo once: when `restore` is set and operands are present, restore
@@ -3804,7 +3804,7 @@ fn run_wave_seeded<S: blood_core.Stage<WaveRecorder> + std.Copy>(mut cache: Cach
         (cache.options_changed || cache.instance_changed)
     let target_dirty = seed_target_dirty || (!wave.selection && cache.parent is .Some(_) && !(cache.mode is .Cold) &&
         (cache.options_changed || cache.instance_changed) &&
-        (wave.publication is .WhenClean || cache.seed_parent))
+        (wave.publication is .WhenClean || (cache.seed_parent && (cache.foreign || cache.persist_waves))))
     // When every `.Selection` root is deleted in the delta, `seeds` filters to 0
     // while cached sibling reverse readers still need `mark_readers`/`retire_skipped`
     // before a `.WhenClean` seal advances the pin.
@@ -3864,7 +3864,7 @@ fn run_wave_seeded<S: blood_core.Stage<WaveRecorder> + std.Copy>(mut cache: Cach
     if wave.selection && wave.publication is .WhenClean && cache.parent is .Some && wave.issues.len() == 0 && wave.invalidated.len() != 0 {
         try { retire_skipped(mut cache, mut wave)? } catch { fault => fail QueryFault.Cache(fault) }
     }
-    let seed_retire = wave.publication is .ReadOnly && cache.seed_parent && wave.clean_at_parent.len() != 0
+    let seed_retire = wave.publication is .ReadOnly && cache.seed_parent && (cache.foreign || cache.persist_waves) && wave.clean_at_parent.len() != 0
     if target_dirty && wave.target_affected.len() != 0 && wave.issues.len() == 0 && wave.gap is .None &&
         (wave.publication is .WhenClean || seed_retire) {
         let was_ro = cache.read_only

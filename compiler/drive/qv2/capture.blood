@@ -811,6 +811,7 @@ priv fn qv2_request(db: str, cmd: Command, identity: blood.emit.BinaryIdentity) 
     params.insert(blood.query.close_target_key(), blood_core.packed(blood.query.CloseTarget { dev_image: qv2_native(cmd, triple), triple }))
     blood.query.QueryRequest {
         cache_dir: k2_cache_dir(db), parameters: params,
+        persist_waves: blood.drive_core.env_text("BLOOD_CACHE_RUN_DEPENDENT") == "1",
         mode,
         sync,
         domains,

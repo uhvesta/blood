@@ -188,6 +188,9 @@ pub struct QueryRequest {
     pub profile: bool = false
     copy_answers: bool = true
     workers: u64 = 1
+    /// Opt in to read-only waves over `cache_dir` seeding from their parent and persisting clean
+    /// memos there without a borrowed seal. Never part of seal coverage.
+    persist_waves: bool = false
     cache_dir: str
     /// Optional read-only cache directory to borrow a matching `.BranchGreen`
     /// workspace seal from when `cache_dir` has no reusable parent for a

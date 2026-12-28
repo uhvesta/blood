@@ -184,7 +184,7 @@ priv fn query_check_policy(owner: blood.store_v2.Session, request: QueryRequest)
     }
     let publication: Publication = if request.index is .Selection || workspace_roots(request.scope) || before == pin.fence { .WhenClean } else { .ReadOnly }
     let seed_parent = publication is .ReadOnly && request.index is .BranchGreen && request.scope is .Roots &&
-        (request.borrow_dir is .Some(_) || request.cache_dir != "") && !request.collect_dependencies
+        (request.borrow_dir is .Some(_) || (request.persist_waves && request.cache_dir != "")) && !request.collect_dependencies
     (publication, seed_parent)
 }
 
