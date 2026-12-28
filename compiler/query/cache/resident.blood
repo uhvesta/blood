@@ -397,6 +397,7 @@ priv fn open_or_reuse_cache(pin: CacheStamp, request: QueryRequest, move residen
                 cache.foreign = false
                 cache.ancestor = false
                 cache.seed_parent = false
+                cache.persist_waves = false
                 cache.certifying = false
                 cache.seed = .None
                 cache.inputs.clear()

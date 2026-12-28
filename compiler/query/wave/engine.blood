@@ -450,7 +450,7 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(
         cache.pin = pin
         let base: Option<blood_core.SnapshotId> = if cache.parent is .Some(seal) {
             .Some(seal.pin.fence.head)
-        } else if allow_seed_parent && publication is .ReadOnly && cache.mode is .Incremental && parent_stamp is .Some(base_pin) {
+        } else if request.persist_waves && allow_seed_parent && publication is .ReadOnly && cache.mode is .Incremental && parent_stamp is .Some(base_pin) {
             .Some(base_pin.fence.head)
         } else { .None }
         let view = try { pin_delta(mut owner, base)? } catch {
@@ -504,10 +504,12 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(
         let reduced = seed_std(mut cache, mut owner, request)
         let seed_parent = allow_seed_parent && publication is .ReadOnly &&
             cache.mode is .Incremental && parent_stamp is .Some(_) &&
-            (cache.parent is .None || (borrowed && cache.foreign) || !cache.read_only) &&
+            ((borrowed && cache.foreign && cache.parent is .Some(_)) ||
+                (request.persist_waves && (cache.parent is .None || !cache.read_only))) &&
             view.delta is .Changes { events, .. } && events.len() == 0 &&
             !ranked_workspace_borrow(cache, request, publication)
         cache.seed_parent = seed_parent
+        cache.persist_waves = request.persist_waves
         // With no seal to replay, a read-only wave has nothing to read and nothing it may record.
         if publication is .ReadOnly && !seed_parent && cache.parent is .None && cache.seed is .None { cache.mode = .Cold }
         let t_wave = std.rt.monotonic_ns()
@@ -601,7 +603,7 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(
             engine_install(mut cache, request, pin.fence, mut wave)
             did_install = true
         } else if seed_parent && sealed && (cache.mode is .Incremental) && wave.clean_at_parent.len() != 0 {
-            if parent_stamp is .Some(base_pin) && !(request.borrow_dir is .Some(dir) && dir == request.cache_dir) {
+            if parent_stamp is .Some(base_pin) && (cache.foreign || request.persist_waves) && !(request.borrow_dir is .Some(dir) && dir == request.cache_dir) {
                 let saved_req = QueryRequest { checkout: .None, catalog: .None, ..request.clone() }
                 let was_ro = cache.read_only
                 cache.pin = base_pin

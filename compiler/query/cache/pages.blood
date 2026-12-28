@@ -43,6 +43,7 @@ pub struct Cache {
     foreign: bool = false
     ancestor: bool = false
     seed_parent: bool = false
+    persist_waves: bool = false
     parent: Option<QueryIndex> = .None
     opened: Option<QueryIndex> = .None
     image: Option<Image> = .None
