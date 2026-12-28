@@ -40,7 +40,7 @@ priv struct EnvKnobSpec {
 /// - `BLOOD_MACOSX_SDK` stays listed only because `AppleSdk.MacOsx.env_override()` names it in
 ///   `compiler/codegen/target_profile.blood`; `link_apple.blood` returns `None` for `MacOs`, so it
 ///   is never read and is `.Ignored` instead of busting native verdict caches.
-priv const ENV_KNOB_SPECS: [EnvKnobSpec; 91] = [
+priv const ENV_KNOB_SPECS: [EnvKnobSpec; 92] = [
     EnvKnobSpec { name: "BLOOD_AGENT", verdict: .Ignored },
     EnvKnobSpec { name: "BLOOD_BACKTRACE", verdict: .Native },
     EnvKnobSpec { name: "BLOOD_BUDGET_AUDIT", verdict: .Ignored },
@@ -63,6 +63,7 @@ priv const ENV_KNOB_SPECS: [EnvKnobSpec; 91] = [
     EnvKnobSpec { name: "BLOOD_DEV_STRICT", verdict: .Native },
     EnvKnobSpec { name: "BLOOD_DEV_TEST_HOST", verdict: .All },
     EnvKnobSpec { name: "BLOOD_DIRECT_LD", verdict: .Native },
+    EnvKnobSpec { name: "BLOOD_EFFICIENT", verdict: .Ignored },
     EnvKnobSpec { name: "BLOOD_EMIT_RELOCS", verdict: .Native },
     EnvKnobSpec { name: "BLOOD_GIT", verdict: .Ignored },
     EnvKnobSpec { name: "BLOOD_JOBS", verdict: .Ignored },

@@ -3594,6 +3594,9 @@ priv const COLD_GROWN_ROOTS: u64 = 16_384
 priv fn reserve_cold(mut cache: Cache, mut wave: Wave, roots: u64) {
     if roots < COLD_RESERVE_MIN || wave.reserved { return }
     wave.reserved = true
+    // `BLOOD_EFFICIENT`: grow on demand instead, holding no more than the wave fills.
+    let efficient: str = provide { std.sys.SystemEnv } { std.sys.env_knob("EFFICIENT") } ?? ""
+    if efficient.trim() != "" && !blood.drive_core.env_value_disabled(efficient.trim()) { return }
     let n = std.num.min(roots, COLD_RESERVE_ROOTS)
     wave.produced.reserve(4 * n)
     wave.computed.reserve(4 * n)

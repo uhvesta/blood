@@ -30,7 +30,7 @@ pub struct GlobalFlag {
     help: str
 }
 
-pub const GLOBAL_FLAGS: [GlobalFlag; 13] = [
+pub const GLOBAL_FLAGS: [GlobalFlag; 14] = [
     // compat: expires: 2027-01-23 (#3969) remove once CI/seed use --slot and BLOOD_CACHE_DIR
     GlobalFlag { flag: "--db=", help: "--db DIR" },
     GlobalFlag { flag: "--slot=", help: "--slot NAME" },
@@ -45,6 +45,7 @@ pub const GLOBAL_FLAGS: [GlobalFlag; 13] = [
     GlobalFlag { flag: "--self-profile-json", help: "--self-profile-json" },
     GlobalFlag { flag: "--self-profile-trace=", help: "--self-profile-trace FILE" },
     GlobalFlag { flag: "--all-errors", help: "--all-errors" },
+    GlobalFlag { flag: "--efficient", help: "--efficient" },
 ]
 
 /// One row of the single command table: usage help, verb lookup, the verb's own flags (a trailing
@@ -1931,6 +1932,8 @@ pub fn parse_args(args: Vec<str>, default_db: str, default_format: blood.diag.Re
         else if tok == "--self-profile-trace" { profile = ProfileOutput.Trace { path: cursor_take_value(mut cur, tok)? }; continue }
         else if tok.starts_with("--self-profile-trace=") { profile = ProfileOutput.Trace { path: tok[21u64..tok.len].clone() }; continue }
         else if tok == "--all-errors" { errors = blood.diag.ErrorLimit.All; continue }
+        // Acted on by `efficient_reexec` before parsing.
+        else if tok == "--efficient" { continue }
         else if tok.starts_with("-") { fail CliError.UnknownFlag { flag: tok } }
         else { break tok }
     }

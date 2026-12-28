@@ -416,12 +416,47 @@ pub fn query_jobs_for(explicit: Option<u64>, cores: u64, ram_gib: Option<u64>) -
     ram_aware_jobs_default(cores, ram_gib, 2u64)
 }
 
+/// Whether the memory-efficient mode is on (`--efficient` or `BLOOD_EFFICIENT=1`): less memory for
+/// more time, with the same results.
+pub fn efficient_mode() -> bool needs { std.os.Libc } {
+    let v = std.text.trim(env_text("BLOOD_EFFICIENT"))
+    v != "" && !env_value_disabled(v)
+}
+
+/// Workers the efficient mode takes at most when `BLOOD_JOBS` is unset: each holds its own heaps.
+priv const EFFICIENT_MAX_JOBS: u64 = 4u64
+
+/// Whether `args` ask for `--efficient` before any `--`; a script's arguments are its own.
+priv fn efficient_flag(args: Vec<str>) -> bool {
+    if args.len() > 0u64 && !args[0u64].starts_with("-") && args[0u64].ends_with(".blood") { return false }
+    for a in args {
+        if a == "--" { return false }
+        if a == "--efficient" { return true }
+    }
+    false
+}
+
+/// Turns `--efficient` into `BLOOD_EFFICIENT=1`, which child processes and the daemon key see. In
+/// that mode on macOS the process replaces itself once with `MallocLargeCache=0` set, since libmalloc
+/// reads it only at start: freed large blocks then go back to the system (about 18% less peak memory
+/// on a cold check of a large workspace, for more system time). `.None` continues in this process.
+pub fn efficient_reexec(args: Vec<str>) -> Option<u8> needs { std.os.Libc } {
+    if efficient_flag(args) { host_setenv("BLOOD_EFFICIENT", "1") }
+    if !efficient_mode() || std.os.linux() || (std.os.target() is .Windows) || (std.os.target() is .Wasm) { return .None }
+    if env_text("MallocLargeCache") != "" { return .None }
+    let .Some(exe) = self_image_path() else { return .None }
+    host_setenv("MallocLargeCache", "0")
+    let env = provide { std.sys.SystemEnv } { std.sys.Env.snapshot() }
+    .Some(host_exec_replace(exe, args, env))
+}
+
 /// Active LLVM worker count for this host (`BLOOD_JOBS`, else
 /// RAM-aware default `min(cores, max(1, ram_gib / 3))`).
 pub fn llvm_jobs() -> u64 needs { std.os.Libc } {
     let ov = env_jobs()
     if ov is Option.Some(n) { return n }
-    llvm_jobs_for(Option<u64>.None, std.os.cpu_count(), host_ram_gib())
+    let n = llvm_jobs_for(Option<u64>.None, std.os.cpu_count(), host_ram_gib())
+    if efficient_mode() { std.num.min(n, EFFICIENT_MAX_JOBS) } else { n }
 }
 
 /// Active query/ingest worker count for this host (`BLOOD_JOBS`,
@@ -429,7 +464,8 @@ pub fn llvm_jobs() -> u64 needs { std.os.Libc } {
 pub fn query_jobs() -> u64 needs { std.os.Libc } {
     let ov = env_jobs()
     if ov is Option.Some(n) { return n }
-    query_jobs_for(Option<u64>.None, std.os.cpu_count(), host_ram_gib())
+    let n = query_jobs_for(Option<u64>.None, std.os.cpu_count(), host_ram_gib())
+    if efficient_mode() { std.num.min(n, EFFICIENT_MAX_JOBS) } else { n }
 }
 
 /// Effective UID for publish locks and the jobserver to separate users sharing a temp directory
