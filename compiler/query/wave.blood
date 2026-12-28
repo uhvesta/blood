@@ -2468,7 +2468,8 @@ priv fn library_changed(mut cache: Cache, mut owner: blood.store_v2.Session, req
                 }
             }
         }
-        if key.kind is .Candidates && (cache.ordinals.find(.Guard(key)) ?? 1) != 0 { return true }
+        if key.kind is .Candidates && (cache.ordinals.find(.Guard(key)) ?? 1) != 0 &&
+            !(request.scope is .Roots(_) && std_only_adds_traits(mut owner, view.fence, key)) { return true }
     }
     false
 }
