@@ -120,7 +120,8 @@ priv fn qv2_born_labels_unused(decls: [V2Decl], born: [V2Decl]) -> bool {
     let prelude = blood.resolve.std_prelude()
     let labels = Set.new<str>()
     for b in born {
-        if b.is_test || !qv2_ident_label(b.name.label) || prelude.contains_str(b.name.label) { return false }
+        // A capitalized name can turn a bare variant pattern in an unedited file into a constant reference.
+        if b.is_test || blood.pat_bare_name(b.name.label) || !qv2_ident_label(b.name.label) || prelude.contains_str(b.name.label) { return false }
         if !labels.insert(b.name.label.clone()) { return false }
     }
     for name in prelude.values_view() { if labels.contains_str(qv2_last_segment(name)) { return false } }
