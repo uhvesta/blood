@@ -517,86 +517,89 @@ test "issue 467: test store lock enforces confinement, hard-link guard, ancestor
     assert verdict_blood_env(blood.runner.WS_TEST_LOCKED_STORES_ENV) == .Some(.Ignored)
     assert verdict_blood_env(blood.runner.WS_TEST_LOCKED_IDS_ENV) == .Some(.Ignored)
 
-    let clean_r = k2_reduce(K2Receipt { choices: [trl_pass_choice("app.ok", "1:1")] })
-    assert !k2_receipt_was_superseded(clean_r)
-    let sup_req = k2_reduce(K2Receipt { refusals: [K2Notice { name: "request", why: K2_SUPERSEDED_SELECTION_MSG }] })
-    assert k2_receipt_was_superseded(sup_req)
-    let sup_choice = k2_reduce(K2Receipt { choices: [K2Choice { name: "app.t", id: "1:1", depth: 0, reason: .Direct, cases: 1, refusal: .Some(K2_SUPERSEDED_EXEC_MSG) }] })
-    assert k2_receipt_was_superseded(sup_choice)
-    let sup_with_excl = k2_reduce(K2Receipt {
-        exclusions: [K2Notice { name: "app.skip", why: "filtered" }],
-        refusals: [K2Notice { name: "selection", why: K2_SUPERSEDED_RUN_MSG }],
-    })
-    assert k2_receipt_was_superseded(sup_with_excl)
-    let mixed_diag = k2_reduce(K2Receipt {
-        refusals: [K2Notice { name: "selection", why: K2_SUPERSEDED_RUN_MSG }, K2Notice { name: "app.bad", why: "type_mismatch" }],
-    })
-    assert !k2_receipt_was_superseded(mixed_diag)
-    let failed_and_sup = K2Receipt {
-        failed: 1,
-        refusals: [K2Notice { name: "selection", why: K2_SUPERSEDED_RUN_MSG }],
-    }
-    assert !k2_receipt_was_superseded(failed_and_sup)
+    provide { std.os.Libc } {
+        let clean_r = k2_reduce(K2Receipt { choices: [trl_pass_choice("app.ok", "1:1")] })
+        assert !k2_receipt_was_superseded(clean_r)
+        let sup_req = k2_reduce(K2Receipt { refusals: [K2Notice { name: "request", why: K2_SUPERSEDED_SELECTION_MSG }] })
+        assert k2_receipt_was_superseded(sup_req)
+        let sup_choice = k2_reduce(K2Receipt { choices: [K2Choice { name: "app.t", id: "1:1", depth: 0, reason: .Direct, cases: 1, refusal: .Some(K2_SUPERSEDED_EXEC_MSG) }] })
+        assert k2_receipt_was_superseded(sup_choice)
+        let sup_with_excl = k2_reduce(K2Receipt {
+            exclusions: [K2Notice { name: "app.skip", why: "filtered" }],
+            refusals: [K2Notice { name: "selection", why: K2_SUPERSEDED_RUN_MSG }],
+        })
+        assert k2_receipt_was_superseded(sup_with_excl)
+        let mixed_diag = k2_reduce(K2Receipt {
+            refusals: [K2Notice { name: "selection", why: K2_SUPERSEDED_RUN_MSG }, K2Notice { name: "app.bad", why: "type_mismatch" }],
+        })
+        assert !k2_receipt_was_superseded(mixed_diag)
+        let failed_and_sup = K2Receipt {
+            failed: 1,
+            refusals: [K2Notice { name: "selection", why: K2_SUPERSEDED_RUN_MSG }],
+        }
+        assert !k2_receipt_was_superseded(failed_and_sup)
 
-    // Freshly executed non-cacheable (host-effectful) picks must never be re-run on retry, whereas
-    // freshly executed pure picks or cached observations remain eligible.
-    let host_obs = blood.runner.TestObservation { engine: .Native, stop: .Complete }
-    let host_exec_sup = K2Receipt {
-        choices: [K2Choice {
-            name: "app.host_fx",
-            id: "1:2",
-            depth: 0,
-            reason: .Direct,
-            tier: .Some(.HostEffectful),
-            process: true,
-            cases: 1,
-            observation: .Some(host_obs.clone()),
-        }],
-        refusals: [K2Notice { name: "selection", why: K2_SUPERSEDED_RUN_MSG }],
+        // Freshly executed non-cacheable (host-effectful) picks must never be re-run on retry, whereas
+        // freshly executed pure picks or cached observations remain eligible.
+        let host_obs = blood.runner.TestObservation { engine: .Native, stop: .Complete }
+        let host_exec_sup = K2Receipt {
+            choices: [K2Choice {
+                name: "app.host_fx",
+                id: "1:2",
+                depth: 0,
+                reason: .Direct,
+                tier: .Some(.HostEffectful),
+                process: true,
+                cases: 1,
+                observation: .Some(host_obs.clone()),
+            }],
+            refusals: [K2Notice { name: "selection", why: K2_SUPERSEDED_RUN_MSG }],
+        }
+        assert !k2_receipt_was_superseded(host_exec_sup)
+        let pure_exec_sup = K2Receipt {
+            choices: [K2Choice {
+                name: "app.pure_ok",
+                id: "1:3",
+                depth: 0,
+                reason: .Direct,
+                tier: .Some(.Pure),
+                cases: 1,
+                observation: .Some(host_obs),
+            }],
+            refusals: [K2Notice { name: "selection", why: K2_SUPERSEDED_RUN_MSG }],
+        }
+        assert k2_receipt_was_superseded(pure_exec_sup)
+        let fiber_exec_sup = K2Receipt {
+            choices: [K2Choice {
+                name: "app.fiber_fx",
+                id: "1:6",
+                depth: 0,
+                reason: .Direct,
+                tier: .Some(.Pure),
+                fibers: true,
+                cases: 1,
+                observation: .Some(blood.runner.TestObservation { engine: .Native, stop: .Complete }),
+            }],
+            refusals: [K2Notice { name: "selection", why: K2_SUPERSEDED_RUN_MSG }],
+        }
+        assert !k2_receipt_was_superseded(fiber_exec_sup)
+        // Sticky `executed_unreplayable` vetoes retry even when fallback recursion cleared `observation`.
+        let fallback_unreplayable = K2Receipt {
+            choices: [K2Choice {
+                name: "app.host_replay_fb",
+                id: "1:4",
+                depth: 0,
+                reason: .Direct,
+                tier: .Some(.HostEffectful),
+                process: true,
+                cases: 1,
+                refusal: .Some(K2_SUPERSEDED_EXEC_MSG),
+                executed_unreplayable: true,
+            }],
+        }
+        assert !k2_receipt_was_superseded(fallback_unreplayable)
     }
-    assert !k2_receipt_was_superseded(host_exec_sup)
-    let pure_exec_sup = K2Receipt {
-        choices: [K2Choice {
-            name: "app.pure_ok",
-            id: "1:3",
-            depth: 0,
-            reason: .Direct,
-            tier: .Some(.Pure),
-            cases: 1,
-            observation: .Some(host_obs),
-        }],
-        refusals: [K2Notice { name: "selection", why: K2_SUPERSEDED_RUN_MSG }],
-    }
-    assert k2_receipt_was_superseded(pure_exec_sup)
-    let fiber_exec_sup = K2Receipt {
-        choices: [K2Choice {
-            name: "app.fiber_fx",
-            id: "1:6",
-            depth: 0,
-            reason: .Direct,
-            tier: .Some(.Pure),
-            fibers: true,
-            cases: 1,
-            observation: .Some(blood.runner.TestObservation { engine: .Native, stop: .Complete }),
-        }],
-        refusals: [K2Notice { name: "selection", why: K2_SUPERSEDED_RUN_MSG }],
-    }
-    assert !k2_receipt_was_superseded(fiber_exec_sup)
-    // Sticky `executed_unreplayable` vetoes retry even when fallback recursion cleared `observation`.
-    let fallback_unreplayable = K2Receipt {
-        choices: [K2Choice {
-            name: "app.host_replay_fb",
-            id: "1:4",
-            depth: 0,
-            reason: .Direct,
-            tier: .Some(.HostEffectful),
-            process: true,
-            cases: 1,
-            refusal: .Some(K2_SUPERSEDED_EXEC_MSG),
-            executed_unreplayable: true,
-        }],
-    }
-    assert !k2_receipt_was_superseded(fallback_unreplayable)
+
     // Producer-level check: `k2_record_refusal_and_evict` sets sticky `retry_vetoed` when
     // evicting a failing observation, so a superseded bisection refusal cannot trigger a retry.
     provide { std.os.Libc, std.sys.SystemFs } {
