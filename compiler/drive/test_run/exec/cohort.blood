@@ -118,7 +118,26 @@ priv fn k2_resolve_bundle_sources(mut disk: blood.drive_core.Disk, owner: blood.
 }
 
 fn k2_collect_unit_sources(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Session, pin: blood_core.PublishFence, mut h: K2TestHost, units: Vec<blood.query.DevRow>) -> Map<blood.link.UnitId, compiler.UnitSource> needs { std.os.Libc, std.sys.Fs } {
-    k2_collect_unit_sources_pairs(mut disk, owner, pin, mut h, k2_unit_source_pairs(units))
+    if units.len() == 0 { return Map.new() }
+    let memo = Map.new<blood_core.DefName, Option<compiler.UnitSource>>()
+    let missing_source = Set.new<blood_core.DefName>()
+    for row in units {
+        if needs_host_site(h, row.name) &&
+            unit_source_memo(mut memo, h.sites, row.name, blood.emit.SourceRequest.Traps) is .None {
+            let _ = missing_source.insert(row.name.clone())
+        }
+    }
+    if missing_source.len() != 0 {
+        k2_restore_host_sites_for(mut disk, owner, pin, mut h, .Some(missing_source.clone()))
+        for name in missing_source.items_view() { let _ = memo.remove(name) }
+    }
+    let sources = Map.with_capacity<blood.link.UnitId, compiler.UnitSource>(units.len())
+    for row in units {
+        if unit_source_memo(mut memo, h.sites, row.name, blood.emit.SourceRequest.Traps) is .Some(src) {
+            sources.insert(row.id, src)
+        }
+    }
+    sources
 }
 
 /// Resolve the direct image snapshot directory and persistent/scratch C/direct object cache.

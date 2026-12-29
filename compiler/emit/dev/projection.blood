@@ -1023,9 +1023,9 @@ priv struct DevPreparedSelection {
     priv verified: u64
 }
 
-/// Borrowed contract, codegen identities, and host cache policy for cold selection projection.
+/// Borrowed contract metadata, codegen identities, and host cache policy for cold selection projection.
 priv struct SelectionProjectEnv {
-    priv c: view DevContract
+    priv c: view DevContractMeta
     priv scc: view CcIdentity
     priv cc: view CcIdentity
     priv host_cache: view Option<str>
@@ -1086,9 +1086,8 @@ priv fn dev_prepare_selection_with(mut cs: blood.query.QuerySession, mut selecti
 }
 
 priv fn dev_prepare_selection_with_release(mut cs: blood.query.QuerySession, mut selection: DevSelection, mut dir: DevDirectory, start: u64, layer1: Option<Layer1Index>, mut release: DevSessionRelease) -> DevPreparedSelection needs { std.os.Libc, std.sys.Fs } fails { EmitFault, blood.dev.Fallback } {
-    let c = selection.contract.clone()
     if release.allow { cs.drop_pre_close_facets() }
-    let prog = match c.selection {
+    let prog = match selection.contract.selection {
         .Single(product) => (try cs.closed(product)).ok()
         .Batch(batch) => (try cs.closed_test_batch(batch)).ok()
     } ?? fail EmitFault.BodyGap { item: "query", reason: "unavailable cold program" }
@@ -1096,7 +1095,7 @@ priv fn dev_prepare_selection_with_release(mut cs: blood.query.QuerySession, mut
         cs.release_for_emit()
         release.released = true
     }
-    if c.selection is .Batch(batch) {
+    if selection.contract.selection is .Batch(batch) {
         if prog.const_trap is .Trapped {
             if release.released { release.fallback_closed = .Some(move prog) }
             fail blood.dev.Fallback { reason: "constant trap in test batch" }
@@ -1108,11 +1107,12 @@ priv fn dev_prepare_selection_with_release(mut cs: blood.query.QuerySession, mut
             if cases[i].lin != tests[i] { fail EmitFault.BodyGap { item: "query", reason: "test batch dispatch order mismatch" } }
         }
     }
-    if prog.target != c.target || !(prog.rt_mode is .Program) {
+    if prog.target != selection.contract.target || !(prog.rt_mode is .Program) {
         if release.released { release.fallback_closed = .Some(move prog) }
         fail blood.dev.Fallback { reason: "not a program" }
     }
-    if c.backend is .X64 { prog.rt_mode = .Resident }
+    let is_x64 = selection.contract.backend is .X64
+    if is_x64 { prog.rt_mode = .Resident }
     let check = dev_closure_labels_with(prog, layer1)?
     let n_rows = selection.rows.len()
     if dir.bodies.len() < n_rows { dir.bodies.reserve(n_rows - dir.bodies.len()) }
@@ -1126,13 +1126,13 @@ priv fn dev_prepare_selection_with_release(mut cs: blood.query.QuerySession, mut
     }
     if dir.bodies.len() != selection.rows.len() { fail EmitFault.BodyGap { item: "query", reason: "duplicate unit" } }
     let roots = dev_roots(prog)?
-    let backend = if c.backend is .X64 { "x64" } else { "arm64" }
+    let backend = if is_x64 { "x64" } else { "arm64" }
     let planned = std.rt.monotonic_ns()
     dev_stats("backend=$backend phase=verify units=${prog.units.len()} plan_ns=${planned - start}")
     let checked = dev_checked_closure(prog, move check)?
     if checked.decline != "" {
         if release.released {
-            if c.backend is .X64 { prog.rt_mode = .Program }
+            if is_x64 { prog.rt_mode = .Program }
             release.fallback_closed = .Some(move prog)
         }
         fail blood.dev.Fallback { reason: checked.decline }
@@ -1145,8 +1145,10 @@ priv fn dev_prepare_selection_with_release(mut cs: blood.query.QuerySession, mut
 /// On decline, returns the lowered `(ctx, inp, units)` so `selection_cold` can reuse them
 /// whenever the real provider `CcIdentity` shares the same CPU/SIMD codegen attributes.
 priv fn dev_try_standalone_prepared(prep: DevPreparedSelection, selection: DevSelection, scc: CcIdentity, host_cache: Option<str>, host_cache_access: HostCacheAccess, base_dir: DevDirectory, start: u64) -> DevStandaloneAttempt needs { std.os.Libc } fails { EmitFault, blood.dev.Fallback } {
-    let c = selection.contract.clone()
-    let (_, inp, _, _) = emit_build_direct_input(prep.prog.clone(), c.purpose, c.clang, scc, c.cache, c.emitter, c.jobs, host_cache)?
+    let (_, inp, _, _) = emit_build_direct_input(
+        prep.prog.clone(), selection.contract.purpose, selection.contract.clang, scc,
+        selection.contract.cache, selection.contract.emitter, selection.contract.jobs, host_cache,
+    )?
     inp.host_cache_access = host_cache_access
     selection_full_export_cones(mut inp.fn_units)
     let ctx = emit_direct_worker_ctx_take(mut inp.table)?
@@ -1198,8 +1200,10 @@ priv fn dev_select_projection_layer1(
         e => fail e
     }
     let bundle = dev_bundle_summary(prog)
-    let c = selection.contract.clone()
-    let (_, inp, _, _) = emit_build_direct_input(move prog, c.purpose, c.clang, cc, c.cache, c.emitter, c.jobs, host_cache)?
+    let (_, inp, _, _) = emit_build_direct_input(
+        move prog, selection.contract.purpose, selection.contract.clang, cc,
+        selection.contract.cache, selection.contract.emitter, selection.contract.jobs, host_cache,
+    )?
     inp.host_cache_access = host_cache_access
     let job = DevProjectJob { publish: .SelectionClosed, start, planned, verified }
     let sources = std.mem.replace<Map<blood.link.UnitId, compiler.UnitSource>>(mut selection.sources, Map.new())
