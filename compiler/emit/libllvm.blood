@@ -496,7 +496,43 @@ priv fn libllvm_wait_for_slot(
 /// module-level inline asm, non-empty function-level inline asm, or an unnamable address-significant
 /// global, failing closed so `ld.lld --icf=safe` treats all symbols in that object as
 /// address-significant).
+/// Destination for each compiled tile in [[libllvm_compile_units_core]]: either collect raw object
+/// bytes in memory (`Collect`, for unit tests and in-memory callers) or write and hash each object
+/// directly on the worker (`Write`), dropping the `.o` byte buffer before the next tile starts.
+priv enum LibllvmTileSink {
+    Collect
+    Write { jobs: [CcJob], host_write: HostObjWrite }
+}
+
+/// Per-tile result from [[libllvm_compile_units_core]].
+priv enum LibllvmTileOut {
+    Emit(LlvmEmitResult)
+    Written { done: EmitObjWrite, bytes_len: u64 }
+    WriteErr { err: EmitFault }
+    CompileErr { msg: str }
+}
+
 priv fn libllvm_compile_units_tiered(l: Llvm, units: [EmittedUnit], unit_indices: [u64], levels: [i32], o: ObjOptions) -> Vec<LlvmEmitResult> fails { LlvmFault } {
+    let raw = libllvm_compile_units_core(l, units, unit_indices, levels, o, LibllvmTileSink.Collect)?
+    let out: Vec<LlvmEmitResult> = Vec.with_capacity(raw.len())
+    for k in 0..raw.len() {
+        match move raw[k] {
+            .Emit(r) => out.push(move r)
+            .CompileErr { msg } => out.push(LlvmEmitResult.Err { msg })
+            .WriteErr { .. } | .Written { .. } => out.push(libllvm_missing_result(k))
+        }
+    }
+    out
+}
+
+/// Streaming variant of [[libllvm_compile_units_tiered]]: each worker writes and hashes its
+/// compiled `.o` immediately via [[emit_write_obj_job]] and drops the object byte buffer before
+/// claiming the next tile, avoiding holding every shard's `.o` bytes in RAM at once.
+priv fn libllvm_compile_and_write_units_tiered(l: Llvm, units: [EmittedUnit], jobs: [CcJob], unit_indices: [u64], levels: [i32], o: ObjOptions, host_write: HostObjWrite) -> Vec<LibllvmTileOut> fails { LlvmFault } {
+    libllvm_compile_units_core(l, units, unit_indices, levels, o, LibllvmTileSink.Write { jobs, host_write })?
+}
+
+priv fn libllvm_compile_units_core(l: Llvm, units: [EmittedUnit], unit_indices: [u64], levels: [i32], o: ObjOptions, sink: LibllvmTileSink) -> Vec<LibllvmTileOut> fails { LlvmFault } {
     let n = unit_indices.len
     if n == 0u64 { return [] }
     libllvm_check_level(o.level)?
@@ -547,13 +583,13 @@ priv fn libllvm_compile_units_tiered(l: Llvm, units: [EmittedUnit], unit_indices
     let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let drained: std.sync.WaitFlag = std.sync.WaitFlag.new()
     let self_slot: std.sync.Atomic<i32> = std.sync.Atomic.new(if pool_active { self_fd } else { LIBLLVM_SLOT_CLOSED })
-    let parts: Vec<(Vec<(u64, LlvmEmitResult)>, Vec<LibllvmTileTrace>)> = if workers <= 1u64 {
-        [l.compile_tiles(units, unit_indices, levels, order.view_of(), next, drained, self_slot, .Primary, worker_o, trace)]
+    let parts: Vec<(Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>)> = if workers <= 1u64 {
+        [l.compile_tiles(units, unit_indices, levels, order.view_of(), next, drained, self_slot, .Primary, worker_o, trace, sink)]
     } else if !pool_active {
         provide { std.tasks.Tasks = std.tasks.PoolTasks } {
-            std.tasks.run_workers(workers, |k: u64| -> (Vec<(u64, LlvmEmitResult)>, Vec<LibllvmTileTrace>) {
+            std.tasks.run_workers(workers, |k: u64| -> (Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>) {
                 let role: LibllvmWorkerRole = if k == 0u64 { .Primary } else { .Helper { fd: -1i32 } }
-                l.compile_tiles(units, unit_indices, levels, order.view_of(), next, drained, self_slot, role, worker_o, trace)
+                l.compile_tiles(units, unit_indices, levels, order.view_of(), next, drained, self_slot, role, worker_o, trace, sink)
             })
         }
     } else {
@@ -561,11 +597,11 @@ priv fn libllvm_compile_units_tiered(l: Llvm, units: [EmittedUnit], unit_indices
         let cfg = LibllvmChainCfg { workers, owner_tid, js_dir_fd: js_pool.dir_fd, js_cap: js_pool.cap, trace }
         let start: LibllvmProbeStart = if self_fd < 0i32 { .Backoff } else { .Immediate }
         let arms = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
-            std.tasks.run_workers(2u64, |arm: u64| -> Vec<(Vec<(u64, LlvmEmitResult)>, Vec<LibllvmTileTrace>)> {
+            std.tasks.run_workers(2u64, |arm: u64| -> Vec<(Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>)> {
                 if arm == 0u64 {
-                    [l.compile_tiles(units, unit_indices, levels, order.view_of(), next, drained, self_slot, .Primary, worker_o, trace)]
+                    [l.compile_tiles(units, unit_indices, levels, order.view_of(), next, drained, self_slot, .Primary, worker_o, trace, sink)]
                 } else {
-                    l.run_helper_chain(1u64, owner_tid, start, cfg, units, unit_indices, levels, order.view_of(), next, drained, self_slot, worker_o)
+                    l.run_helper_chain(1u64, owner_tid, start, cfg, units, unit_indices, levels, order.view_of(), next, drained, self_slot, worker_o, sink)
                 }
             })
         }
@@ -574,7 +610,7 @@ priv fn libllvm_compile_units_tiered(l: Llvm, units: [EmittedUnit], unit_indices
     let _ = std.sync.Atomic.into_inner(move self_slot)
     std.sync.WaitFlag.close(move drained)
     let _ = std.sync.Atomic.into_inner(move next)
-    let placed = Map.new<u64, LlvmEmitResult>()
+    let placed = Map.new<u64, LibllvmTileOut>()
     let traced: Vec<LibllvmTileTrace> = []
     for _k in 0..parts.len() {
         let (part, rows) = parts.pop() ?? break
@@ -588,15 +624,23 @@ priv fn libllvm_compile_units_tiered(l: Llvm, units: [EmittedUnit], unit_indices
         let summary = libllvm_trace_summary(units, unit_indices, move traced, std.rt.monotonic_ns() - started)
         provide { std.os.Libc } { provide { std.sys.Host } { std.sys.Stdio.eprintln(summary) } }
     }
-    let out: Vec<LlvmEmitResult> = Vec.with_capacity(n)
+    let out: Vec<LibllvmTileOut> = Vec.with_capacity(n)
     for k in 0..n {
-        let one: Option<LlvmEmitResult> = placed.remove(k)
+        let one: Option<LibllvmTileOut> = placed.remove(k)
         match one {
             Option.Some(r) => out.push(move r)
-            Option.None => out.push(libllvm_missing_result(k))
+            Option.None => out.push(libllvm_missing_tile_out(k, sink))
         }
     }
     out
+}
+
+priv fn libllvm_missing_tile_out(k: u64, sink: LibllvmTileSink) -> LibllvmTileOut {
+    let msg = "libLLVM batch left unit $k uncompiled"
+    match sink {
+        .Collect => LibllvmTileOut.Emit(LlvmEmitResult.Err { msg })
+        .Write { .. } => LibllvmTileOut.CompileErr { msg }
+    }
 }
 
 /// The result a batch reports for a position no bin compiled: no module is ever silently skipped,
@@ -681,8 +725,8 @@ priv fn libllvm_trace_first_hot(ir: str) -> str {
     " (first: ${cut})"
 }
 
-priv fn libllvm_flatten_arms(move arms: Vec<Vec<(Vec<(u64, LlvmEmitResult)>, Vec<LibllvmTileTrace>)>>) -> Vec<(Vec<(u64, LlvmEmitResult)>, Vec<LibllvmTileTrace>)> {
-    let out: Vec<(Vec<(u64, LlvmEmitResult)>, Vec<LibllvmTileTrace>)> = []
+priv fn libllvm_flatten_arms(move arms: Vec<Vec<(Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>)>>) -> Vec<(Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>)> {
+    let out: Vec<(Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>)> = []
     for _i in 0..arms.len() {
         let arm = arms.pop() ?? break
         for _j in 0..arm.len() {
@@ -697,7 +741,7 @@ priv fn libllvm_flatten_arms(move arms: Vec<Vec<(Vec<(u64, LlvmEmitResult)>, Vec
 /// acquires its own slot (and only while more than one unclaimed tile remains). Returns immediately
 /// when `PoolTasks` runs the fork inline on `cfg.owner_tid` or `forker_tid` so a waiting helper can
 /// never block worker 0 or stall a parent helper holding a slot.
-priv fn Llvm.run_helper_chain(l: Llvm, k: u64, forker_tid: u64, start: LibllvmProbeStart, cfg: LibllvmChainCfg, units: [EmittedUnit], unit_indices: [u64], levels: [i32], order: [u64], next: std.sync.Atomic<u64>, drained: std.sync.WaitFlag, self_slot: std.sync.Atomic<i32>, o: ObjOptions) -> Vec<(Vec<(u64, LlvmEmitResult)>, Vec<LibllvmTileTrace>)> {
+priv fn Llvm.run_helper_chain(l: Llvm, k: u64, forker_tid: u64, start: LibllvmProbeStart, cfg: LibllvmChainCfg, units: [EmittedUnit], unit_indices: [u64], levels: [i32], order: [u64], next: std.sync.Atomic<u64>, drained: std.sync.WaitFlag, self_slot: std.sync.Atomic<i32>, o: ObjOptions, sink: LibllvmTileSink) -> Vec<(Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>)> {
     let my_tid = std.perf.thread_id()
     if my_tid == cfg.owner_tid || my_tid == forker_tid { return [] }
     let my_fd: i32 = -1i32
@@ -716,16 +760,16 @@ priv fn Llvm.run_helper_chain(l: Llvm, k: u64, forker_tid: u64, start: LibllvmPr
         return []
     }
     if k + 1u64 >= cfg.workers || order.len - cur <= 1u64 {
-        return [l.compile_tiles(units, unit_indices, levels, order, next, drained, self_slot, .Helper { fd: my_fd }, o, cfg.trace)]
+        return [l.compile_tiles(units, unit_indices, levels, order, next, drained, self_slot, .Helper { fd: my_fd }, o, cfg.trace, sink)]
     }
     let next_cfg = LibllvmChainCfg { js_cap: next_cap, ..cfg }
     // `compile_tiles` releases `my_fd` on exit before `run_workers` waits for helper `k + 1`.
     let arms = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
-        std.tasks.run_workers(2u64, |arm: u64| -> Vec<(Vec<(u64, LlvmEmitResult)>, Vec<LibllvmTileTrace>)> {
+        std.tasks.run_workers(2u64, |arm: u64| -> Vec<(Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>)> {
             if arm == 0u64 {
-                [l.compile_tiles(units, unit_indices, levels, order, next, drained, self_slot, .Helper { fd: my_fd }, o, cfg.trace)]
+                [l.compile_tiles(units, unit_indices, levels, order, next, drained, self_slot, .Helper { fd: my_fd }, o, cfg.trace, sink)]
             } else {
-                l.run_helper_chain(k + 1u64, my_tid, .Immediate, next_cfg, units, unit_indices, levels, order, next, drained, self_slot, o)
+                l.run_helper_chain(k + 1u64, my_tid, .Immediate, next_cfg, units, unit_indices, levels, order, next, drained, self_slot, o, sink)
             }
         })
     }
@@ -739,7 +783,7 @@ priv fn Llvm.run_helper_chain(l: Llvm, k: u64, forker_tid: u64, start: LibllvmPr
 ///
 /// Under `trace` each compiled tile also leaves a [[LibllvmTileTrace]] row; otherwise the second
 /// vector stays empty and no clock is read.
-priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], levels: [i32], order: [u64], next: std.sync.Atomic<u64>, drained: std.sync.WaitFlag, self_slot: std.sync.Atomic<i32>, role: LibllvmWorkerRole, o: ObjOptions, trace: bool) -> (Vec<(u64, LlvmEmitResult)>, Vec<LibllvmTileTrace>) {
+priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], levels: [i32], order: [u64], next: std.sync.Atomic<u64>, drained: std.sync.WaitFlag, self_slot: std.sync.Atomic<i32>, role: LibllvmWorkerRole, o: ObjOptions, trace: bool, sink: LibllvmTileSink) -> (Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>) {
     // Release this worker's cross-process slot as soon as it runs out of tiles so sibling builds
     // reclaim capacity before trailing stragglers finish. On normal exit, worker 0 also signals
     // `drained` and closes `self_slot`, releasing any slot donated by a helper (note `compile_tiles`
@@ -756,7 +800,7 @@ priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], l
             }
         }
     }
-    let out: Vec<(u64, LlvmEmitResult)> = []
+    let out: Vec<(u64, LibllvmTileOut)> = []
     let traced: Vec<LibllvmTileTrace> = []
     let tms: Vec<u64> = Vec.filled(LIBLLVM_LEVEL_SLOTS, 0u64)
     let dead: Vec<bool> = Vec.filled(LIBLLVM_LEVEL_SLOTS, false)
@@ -772,13 +816,14 @@ priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], l
             let level = levels[pos]
             let li = libllvm_level_slot(level)
             if dead[li] {
-                out.push(libllvm_level_failed(pos, level))
+                let (_, failed) = libllvm_level_failed(pos, level)
+                out.push((pos, libllvm_emit_result_to_tile_out(move failed, pos, sink)))
             } else {
                 if tms[li] == 0u64 {
                     let made: Option<u64> = try { Option.Some(l.make_machine(libllvm_options_at(o, level))?) } catch {
                         LlvmFault { msg } => {
                             dead[li] = true
-                            out.push((pos, LlvmEmitResult.Err { msg }))
+                            out.push((pos, libllvm_emit_result_to_tile_out(LlvmEmitResult.Err { msg }, pos, sink)))
                             Option.None
                         }
                     }
@@ -792,7 +837,7 @@ priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], l
                         LlvmFault { msg } => LlvmEmitResult.Err { msg }
                     }
                     if trace { traced.push(LibllvmTileTrace { pos, level, ir_bytes: units[unit_indices[pos]].ir.len, ns }) }
-                    out.push((pos, one))
+                    out.push((pos, libllvm_emit_result_to_tile_out(move one, pos, sink)))
                 }
             }
         }
@@ -801,6 +846,25 @@ priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], l
         }
     }
     (out, traced)
+}
+
+priv fn libllvm_emit_result_to_tile_out(move res: LlvmEmitResult, pos: u64, sink: LibllvmTileSink) -> LibllvmTileOut {
+    match sink {
+        .Collect => LibllvmTileOut.Emit(move res)
+        .Write { jobs, host_write } => match move res {
+            .Err { msg } => LibllvmTileOut.CompileErr { msg }
+            .Ok { bytes } => {
+                let bytes_len = bytes.len()
+                let wres = provide { std.os.Libc } {
+                    emit_write_obj_job(jobs[pos], LlvmEmitResult.Ok { bytes: move bytes }, host_write)
+                }
+                match move wres {
+                    .Ok(done) => LibllvmTileOut.Written { done, bytes_len }
+                    .Err(err) => LibllvmTileOut.WriteErr { err }
+                }
+            }
+        }
+    }
 }
 
 /// The fault a tile reports when its level's machine could not be made: the level and the unit, so
