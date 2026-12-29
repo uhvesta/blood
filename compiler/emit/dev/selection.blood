@@ -1064,8 +1064,11 @@ priv fn selection_publish_arm64_provider(
     start: u64,
 ) -> DevPublished needs { std.os.Libc, std.sys.Fs } fails { EmitFault, DevColdDecline } {
     let DevProjection { objects, request, timings, .. } = move projection
-    let lowered = objects.len()
-    if cc.trust is .Unverified { fail DevColdDecline { kind: .Transient, reason: "unverified compiler default config" } }
+    let lowered = dev_cold_unit_count(objects, request.staged_units)
+    if cc.trust is .Unverified {
+        if request.staged_units is .Some(s) { dev_cleanup_staged_dir(s.dir) }
+        fail DevColdDecline { kind: .Transient, reason: "unverified compiler default config" }
+    }
     let apple_objc = request.source.rt.apple_objc
     let output = if stream is .Some(held) { held.path.clone() } else { path.clone() }
     // When no hot-patch stream is active, `dev_hot_create_with` is a no-op and `dev_cold` never

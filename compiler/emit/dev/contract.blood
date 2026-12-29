@@ -114,6 +114,23 @@ pub struct DevGraphStamps {
     changes: Vec<DevChange> = []
 }
 
+/// Manifest entry for one lowered `ObjImage` spilled to a batch staging file.
+priv struct StagedObjEntry {
+    priv sym: str
+    priv file_idx: u32
+    priv offset: u64
+    priv len: u64
+}
+
+/// Scratch-file staging handle for lowered Arm64 `ObjImage`s so their buffers are
+/// not held in RAM across `dev_resolve_partition_deps`, `dev_crossings`,
+/// `dev_provider_request`, and `blood.dev_arm64.provision`.
+priv struct StagedObjBatch {
+    priv dir: str
+    priv files: Vec<str>
+    priv entries: Vec<StagedObjEntry>
+}
+
 /// A store-free cold request. `source` supplies the ordinary program runtime,
 /// entry and already-rendered standard-library / companion modules. Its edges
 /// are derived here, not guessed by the upstream planner. `graph` describes
@@ -126,6 +143,7 @@ pub struct DevCold {
     toolchain: str
     workers: u64
     priv native_pin: Option<DevNativePin> = .None
+    priv staged_units: Option<StagedObjBatch> = .None
 }
 
 /// The parallel V1 adapter already verified and staged its spans. Only this

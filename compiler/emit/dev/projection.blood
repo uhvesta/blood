@@ -482,6 +482,7 @@ priv struct DevUnits {
     priv direct: Map<blood.Hash, (str, u8)> = Map.new()
     priv inlined_deps: Map<blood.Hash, Vec<str>> = Map.new()
     priv objects: Vec<compiler.ObjImage> = []
+    priv staged: Option<StagedObjBatch> = .None
     priv edges: Vec<blood.dev.UnitEdge> = []
     priv gaps: Map<str, u64> = Map.new()
     priv pool: GluePool = GluePool {}
@@ -489,6 +490,163 @@ priv struct DevUnits {
     priv std_units: u64 = 0
     priv companion_units: u64 = 0
     priv reverified: u64 = 0
+}
+
+priv fn dev_units_count(units: DevUnits) -> u64 {
+    match units.staged {
+        .Some(s) => s.entries.len()
+        .None => units.objects.len()
+    }
+}
+
+priv fn dev_cold_unit_count(objects: Vec<compiler.ObjImage>, staged: Option<StagedObjBatch>) -> u64 {
+    match staged {
+        .Some(s) => s.entries.len()
+        .None => objects.len()
+    }
+}
+
+priv struct StagedObjMeta {
+    priv content: blood.Hash
+    priv sym: str
+    priv uses: u8
+    priv inlined_syms: Vec<str>
+    priv reloc_syms: Vec<str>
+    priv file_idx: u32
+    priv offset: u64
+    priv len: u64
+}
+
+priv fn dev_cleanup_staged_dir(dir: str) {
+    if dir == "" { return }
+    provide { std.os.Libc } {
+        let _ = try { std.os.remove_all(dir)?; true } catch { std.os.Errno { .. } => false }
+    }
+}
+
+priv fn dev_create_staged_dir(objs_dir: str) -> str fails { EmitFault } {
+    let base = if objs_dir != "" {
+        provide { std.sys.SystemFs } {
+            let _ = try { std.sys.Fs.make_dir_all(objs_dir)?; true } catch { std.sys.IoError { .. } => false }
+        }
+        objs_dir.clone()
+    } else {
+        let tmp = provide { std.sys.SystemEnv } { std.sys.temp_dir() }
+        if tmp != "" { tmp } else { "/tmp" }
+    }
+    provide { std.os.Libc } {
+        try {
+            std.os.temp_dir(base, "dev-obj-stage")?
+        } catch {
+            std.os.Errno { .. } => fail EmitFault.BodyGap { item: "dev", reason: "cannot create object staging directory" }
+        }
+    }
+}
+
+priv fn dev_spill_obj_batch(dir: str, file_idx: u32, move objs: Vec<compiler.ObjImage>) -> (str, Vec<(u64, u64)>) fails { EmitFault } {
+    let spans: Vec<(u64, u64)> = Vec.with_capacity(objs.len())
+    let buf: Vec<u8> = []
+    for obj in move objs {
+        let start = buf.len()
+        bind.Pack.pack(obj, mut buf.items)
+        spans.push((start, buf.len() - start))
+    }
+    let path = "$dir/batch_${file_idx}.bin"
+    provide { std.sys.SystemFs } {
+        try {
+            std.sys.Fs.write(path, move buf)?
+        } catch {
+            std.sys.IoError { .. } => fail EmitFault.BodyGap { item: "dev", reason: "cannot write staged object batch" }
+        }
+    }
+    (path, spans)
+}
+
+priv fn dev_crossing_is_candidate(sym: str) -> bool {
+    sym.starts_with("_blood$$")
+        || sym.starts_with("___blood_")
+        || sym.starts_with(compiler.ARM64_CONST_GETTER)
+        || sym.starts_with(compiler.ARM64_C_IMPORT)
+}
+
+priv fn dev_crossing_needs_alias(sym: str, native: Set<str>) -> bool {
+    !native.contains_str(sym) && dev_crossing_is_candidate(sym)
+}
+
+priv fn dev_crossings_staged(mut plan: DevUnits, syms: Vec<str>, reloc_syms: Vec<Vec<str>>, native: Set<str>, move imports: Set<str>) {
+    plan.edges.reserve(syms.len())
+    for i in 0..syms.len() {
+        plan.edges.push(blood.dev.UnitEdge { symbol: syms[i].clone(), target: .Body(i.to_u32()) })
+        for rsym in reloc_syms[i] {
+            if !dev_crossing_needs_alias(rsym, native) { continue }
+            let _ = imports.insert_str_view(rsym)
+        }
+    }
+    plan.edges.reserve(imports.len())
+    for name in compiler.sorted_text(imports.items_view()) {
+        let edge = if name.starts_with(compiler.ARM64_CONST_GETTER) {
+            blood.dev.UnitEdge { symbol: name[compiler.ARM64_CONST_GETTER.len..name.len].clone(), target: .Address(dev_alias(name)) }
+        } else if name.starts_with(compiler.ARM64_C_IMPORT) {
+            blood.dev.UnitEdge { symbol: name[compiler.ARM64_C_IMPORT.len..name.len].clone(), target: .Import(dev_alias(name)) }
+        } else { blood.dev.UnitEdge { symbol: name.clone(), target: .Import(dev_alias(name)) } }
+        plan.edges.push(edge)
+    }
+}
+
+priv fn dev_load_staged_objects(staged: StagedObjBatch) -> Vec<compiler.ObjImage> fails { EmitFault } {
+    let n = staged.entries.len()
+    if n == 0u64 { return [] }
+    let native = Set.with_capacity<str>(n)
+    let by_file: Vec<Vec<(u64, u64, u64)>> = [Vec.new<(u64, u64, u64)>() for _: u64 in 0..staged.files.len()]
+    for i in 0..n {
+        let e = staged.entries[i]
+        let _ = native.insert_str_view(e.sym)
+        let fidx = e.file_idx.to_u64()
+        if fidx >= staged.files.len() {
+            fail EmitFault.BodyGap { item: "dev", reason: "invalid staged object batch index" }
+        }
+        by_file[fidx].push((i, e.offset, e.len))
+    }
+    let slots: Vec<Option<compiler.ObjImage>> = Vec.with_capacity(n)
+    for _: u64 in 0..n { slots.push(.None) }
+    for fidx in 0..staged.files.len() {
+        if by_file[fidx].len() == 0u64 { continue }
+        let bytes = provide { std.sys.SystemFs } {
+            try {
+                std.sys.Fs.read(staged.files[fidx])?
+            } catch {
+                std.sys.IoError { .. } => fail EmitFault.BodyGap { item: "dev", reason: "cannot read staged object batch" }
+            }
+        }
+        let all = bytes.view_of()
+        for item in by_file[fidx] {
+            let (out_idx, off, len) = item
+            if off + len > all.len {
+                fail EmitFault.BodyGap { item: "dev", reason: "corrupt staged object span" }
+            }
+            let slice = all[off..off + len]
+            let r = bind.reader_with_budget(0, slice.len * 256, slice.len)
+            let obj = try {
+                bind.Pack.unpack<compiler.ObjImage>(slice, mut r)?
+            } catch {
+                std.Malformed { at } => fail EmitFault.Malformed { item: "dev", at }
+            }
+            for reloc in mut obj.relocs {
+                if dev_crossing_needs_alias(reloc.symbol, native) {
+                    reloc.symbol = "_${dev_alias(reloc.symbol)}"
+                }
+            }
+            slots[out_idx] = .Some(move obj)
+        }
+    }
+    let out: Vec<compiler.ObjImage> = Vec.with_capacity(n)
+    for slot in move slots {
+        match move slot {
+            .Some(obj) => out.push(move obj)
+            .None => fail EmitFault.BodyGap { item: "dev", reason: "missing unpacked staged object" }
+        }
+    }
+    out
 }
 
 priv fn dev_add_gap(mut plan: DevUnits, reason: str) {
@@ -718,11 +876,10 @@ priv fn dev_partition_with(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
     plan
 }
 
-priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp: DirectEmitInput, sources: Map<blood.link.UnitId, compiler.UnitSource>, move selection: Option<Map<blood.Hash, (compiler.UnitInput, bool)>>, has_layer1: bool, consume_check: bool = false) -> (DevUnits, Set<blood.link.UnitId>) fails { EmitFault } {
+priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp: DirectEmitInput, sources: Map<blood.link.UnitId, compiler.UnitSource>, move selection: Option<Map<blood.Hash, (compiler.UnitInput, bool)>>, has_layer1: bool, consume_check: bool = false, spill_threshold: u64 = DEV_DIRECT_BATCH_SIZE) -> (DevUnits, Set<blood.link.UnitId>) fails { EmitFault } {
     let plan = DevUnits {}
     let demoted = if has_layer1 { dev_layer1_demoted(check.optimized, inp.fn_units) } else { Set.new<blood.link.UnitId>() }
     let native = Set.new<str>()
-    let by_name = Map.new<str, compiler.ObjImage>()
     let kept_opt = check.optimized.len() - demoted.len()
     let work_cap = if inp.fn_units.len() > kept_opt { inp.fn_units.len() - kept_opt } else { 0u64 }
     let work: Vec<DevWork> = Vec.with_capacity(work_cap)
@@ -759,9 +916,17 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
     let total_work = work.len()
     let width = (total_work + 7) / 8
     plan.workers = if width < inp.workers { width } else { inp.workers }
+    let eff = provide { std.os.Libc } { blood.drive_core.efficient_mode() }
+    let is_arm64 = compiler.target_from_triple(ctx.target) is .Some(.Aarch64MacOs)
+    let spill = is_arm64 && total_work > spill_threshold
+    let spill_dir = if spill { dev_create_staged_dir(inp.objs_dir)? } else { "" }
+    let cleanup_dir = spill_dir.clone()
+    defer { if cleanup_dir != "" { dev_cleanup_staged_dir(cleanup_dir) } }
     let leaf_pool = if !has_selection && total_work > 1u64 { dev_build_leaf_pool(ctx, work) } else { DevLeafPool {} }
     let batches = dev_split_work_batches(move work, DEV_DIRECT_BATCH_SIZE)
-    let lowered: Vec<(blood.Hash, compiler.ObjImage, u8, Vec<str>)> = Vec.with_capacity(total_work)
+    let lowered: Vec<(blood.Hash, compiler.ObjImage, u8, Vec<str>)> = if spill { [] } else { Vec.with_capacity(total_work) }
+    let staged_files: Vec<str> = []
+    let staged_meta: Vec<StagedObjMeta> = if spill { Vec.with_capacity(total_work) } else { [] }
     let retained_work: Vec<DevWork> = []
     let any_inlined = false
     while batches.len() != 0u64 {
@@ -770,6 +935,9 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
         let batch_workers = if batch_width < plan.workers { batch_width } else { plan.workers }
         let parts = dev_direct_parts(ctx, batch, leaf_pool, batch_workers)
         let keep: Vec<bool> = Vec.filled(batch.len(), true)
+        let batch_objs: Vec<compiler.ObjImage> = []
+        let batch_meta_start = staged_meta.len()
+        let file_idx = staged_files.len().to_u32()
         while parts.len() != 0 {
             let answer = parts.pop() ?? break
             let part = match answer { .Ok(p) => p, .Err(f) => fail f }
@@ -788,8 +956,28 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
                 } else {
                     keep[bi] = false
                 }
-                lowered.push((content, move obj, uses, move inlined_syms))
+                if spill {
+                    let sym = obj.symbols[0].name.clone()
+                    let reloc_syms: Vec<str> = [r.symbol.clone() for r in obj.relocs if dev_crossing_is_candidate(r.symbol)]
+                    batch_objs.push(move obj)
+                    staged_meta.push(StagedObjMeta {
+                        content, sym, uses, inlined_syms: move inlined_syms, reloc_syms,
+                        file_idx, offset: 0u64, len: 0u64,
+                    })
+                } else {
+                    lowered.push((content, move obj, uses, move inlined_syms))
+                }
             }
+        }
+        if spill && batch_objs.len() > 0u64 {
+            let (file_path, spans) = dev_spill_obj_batch(spill_dir, file_idx, move batch_objs)?
+            staged_files.push(file_path)
+            for k in 0..spans.len() {
+                let (off, len) = spans[k]
+                staged_meta[batch_meta_start + k].offset = off
+                staged_meta[batch_meta_start + k].len = len
+            }
+            if eff { let _ = std.rt.trim_heap() }
         }
         // Only declined units and units with inlined-leaf dependencies can ever be restored
         // to `inp.fn_units`; drop cleanly-lowered non-inlined `DevWork`s immediately.
@@ -800,10 +988,67 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
         }
     }
     leaf_pool = DevLeafPool {}
-    let eff = provide { std.os.Libc } { blood.drive_core.efficient_mode() }
     if eff { let _ = std.rt.trim_heap() }
+    if spill {
+        let resolved_deps: Vec<Option<Vec<str>>> = if any_inlined {
+            let meta: Vec<(blood.Hash, str, Vec<str>)> = [(m.content, m.sym.clone(), m.inlined_syms.clone()) for m in staged_meta]
+            dev_resolve_partition_deps(meta, true)
+        } else { [] }
+        let n_low = staged_meta.len()
+        native.reserve(n_low)
+        plan.direct.reserve(n_low)
+        let by_sym = Map.with_capacity<str, (StagedObjEntry, Vec<str>)>(n_low)
+        let idx: u64 = 0u64
+        for m in move staged_meta {
+            let deps: Vec<str> = if any_inlined {
+                match std.mem.replace<Option<Vec<str>>>(mut resolved_deps[idx], .None) {
+                    .Some(d) => d
+                    .None => {
+                        dev_add_gap(mut plan, "unresolved inlined leaf dependency")
+                        idx += 1u64
+                        continue
+                    }
+                }
+            } else { [] }
+            idx += 1u64
+            let name = m.sym
+            if !native.insert_str_view(name) { fail EmitFault.DuplicateUnit { name } }
+            plan.direct.insert(m.content, (name.clone(), m.uses))
+            if deps.len() > 0u64 { plan.inlined_deps.insert(m.content, deps) }
+            let entry = StagedObjEntry { sym: name.clone(), file_idx: m.file_idx, offset: m.offset, len: m.len }
+            by_sym.insert(name, (entry, m.reloc_syms))
+        }
+        let had_retained = retained_work.len() > 0u64
+        for w in move retained_work {
+            let memo = w.unit.content
+            if !plan.direct.contains(memo) { inp.fn_units.insert(w.node, w.unit) }
+        }
+        resolved_deps = []
+        if had_retained && eff { let _ = std.rt.trim_heap() }
+        let kept_n = by_sym.len()
+        let entries: Vec<StagedObjEntry> = Vec.with_capacity(kept_n)
+        let sorted_syms: Vec<str> = Vec.with_capacity(kept_n)
+        let sorted_relocs: Vec<Vec<str>> = Vec.with_capacity(kept_n)
+        for name in compiler.sorted_text(by_sym.keys_view()) {
+            let (entry, relocs) = by_sym.remove(name) ?? fail EmitFault.BodyGap { item: name.clone(), reason: "missing object" }
+            sorted_syms.push(entry.sym.clone())
+            sorted_relocs.push(relocs)
+            entries.push(entry)
+        }
+        by_sym = Map.new()
+        let imports = Set.with_capacity<str>(inp.fn_units.len())
+        for u in inp.fn_units.values_view() {
+            let sym = emit_unit_syms(u.id, ctx.env.label_by_id)?.fn_sym
+            let _ = imports.insert("_${compiler.sym_ident(compiler.unit_sym_text(sym))}")
+        }
+        dev_crossings_staged(mut plan, sorted_syms, sorted_relocs, native, move imports)
+        plan.staged = .Some(StagedObjBatch { dir: spill_dir, files: staged_files, entries })
+        cleanup_dir = ""
+        return (plan, demoted)
+    }
+    let by_name = Map.new<str, compiler.ObjImage>()
     let resolved_deps: Vec<Option<Vec<str>>> = if any_inlined {
-        let is_macho = compiler.target_from_triple(ctx.target) is .Some(.Aarch64MacOs)
+        let is_macho = is_arm64
         let meta: Vec<(blood.Hash, str, Vec<str>)> = [(item.0, item.1.symbols[0].name.clone(), item.3.clone()) for item in lowered]
         dev_resolve_partition_deps(meta, is_macho)
     } else { [] }
@@ -845,7 +1090,7 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
         plan.objects.push(obj)
     }
     by_name = Map.new()
-    if compiler.target_from_triple(ctx.target) is .Some(.Aarch64MacOs) {
+    if is_arm64 {
         // A new direct edge may target any existing provider definition,
         // even one reached only through other provider code on the cold link.
         // Reserve both directions of the cut from the actual partition.
@@ -935,11 +1180,14 @@ priv fn dev_finish_provider(target: DevProviderTarget, move checked: DevClosure,
 }
 
 priv fn dev_finish_provider_with(target: DevProviderTarget, move checked: DevClosure, move inp: DirectEmitInput, move units: DevUnits, move sources: Map<blood.link.UnitId, compiler.UnitSource>, mut dir: DevDirectory, timings: DevProviderTimings, layer1: Option<(ResolvedLayer1, Layer1Index)>) -> DevProjection needs { std.os.Libc } fails { EmitFault, blood.dev.Fallback } {
+    let staged_cleanup_dir = match units.staged { .Some(s) => s.dir.clone(), .None => "" }
+    defer { if staged_cleanup_dir != "" { dev_cleanup_staged_dir(staged_cleanup_dir) } }
+    let unit_count = dev_units_count(units)
     let backend = target.backend
     let x64 = target.x64
     let DevProviderTimings { start, planned, verified, lower, native } = timings
     let extra = "workers=${units.workers} std=${units.std_units} companion=${units.companion_units} gaps=${dev_gaps(units)}"
-    dev_stats("backend=$backend phase=render functions=${units.objects.len()} lower_ns=${native - lower} $extra")
+    dev_stats("backend=$backend phase=render functions=$unit_count lower_ns=${native - lower} $extra")
     if x64 && layer1 is .Some((l1, l1_idx)) {
         match x64_layer1_check(target.bundle, inp, units, checked.simple_main_no_site, l1, l1_idx) {
             .Ok((layer1_consts, const_rows, layer1_const_exports, l1_glue)) => {
@@ -977,11 +1225,13 @@ priv fn dev_finish_provider_with(target: DevProviderTarget, move checked: DevClo
     let (request, glue) = dev_provider_request(target.ctx, move inp, checked.optimized, move sources, move bridges, root, move units.pool)?
     request.source.edges = move units.edges
     let direct = dev_bind_symbols(mut dir, units.direct, units.inlined_deps)
-    if direct.items_view().len != units.objects.len() { fail EmitFault.BodyGap { item: "dev", reason: "missing direct member" } }
+    if direct.items_view().len != unit_count { fail EmitFault.BodyGap { item: "dev", reason: "missing direct member" } }
     for g in glue { dir.glue.insert(g.sym.clone(), g.def) }
     let rendered = std.rt.monotonic_ns()
     let timings = "plan_ns=${planned - start} verify_ns=${verified - planned} lower_ns=${native - lower} project_ns=${native - verified} render_ns=${rendered - native} $extra"
-    dev_stats("backend=$backend phase=provision functions=${units.objects.len()} $timings")
+    dev_stats("backend=$backend phase=provision functions=$unit_count $timings")
+    request.staged_units = move units.staged
+    staged_cleanup_dir = ""
     DevProjection { objects: move units.objects, request, glue, exports, timings, reverified: units.reverified }
 }
 
@@ -1061,7 +1311,8 @@ priv fn dev_project_checked_with(
     if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     let native = std.rt.monotonic_ns()
     let extra = "workers=${units.workers} std=${units.std_units} companion=${units.companion_units} gaps=${dev_gaps(units)}"
-    if units.objects.len() == 0 {
+    if dev_units_count(units) == 0 {
+        if units.staged is .Some(s) { dev_cleanup_staged_dir(s.dir) }
         fail DevColdDecline { kind: .Partition, reason: "no direct functions: $extra" }
     }
     let target = DevProviderTarget { bundle, ctx, backend, x64 }

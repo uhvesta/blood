@@ -408,3 +408,64 @@ test "dev_image_for avoids cloning batch units and sources" {
     assert rel.fallback_sources is .None
     assert rel.fallback_units is .None
 }
+
+test "staged ObjImage spill/load round-trip matches in-memory dev_crossings bit-for-bit" {
+    let make_obj = |name: str, text_word: u8, relocs: Vec<compiler.RelocSite>| -> compiler.ObjImage {
+        compiler.ObjImage {
+            target: .Aarch64,
+            text: [text_word, 0u8, 0u8, 0xd6u8],
+            rodata: [],
+            symbols: [compiler.ObjSymDef { name, kind: .Global, section: .Text, at: 0u64 }],
+            relocs,
+        }
+    }
+    let obj_z = make_obj("_blood$$z_fn", 0x11u8, [
+        compiler.RelocSite { section: .Text, at: 0u64, symbol: "_blood$$a_fn", kind: .Branch26, addend: 0i64 },
+        compiler.RelocSite { section: .Text, at: 0u64, symbol: "_blood$$provider_fn", kind: .Branch26, addend: 0i64 },
+        compiler.RelocSite { section: .Text, at: 0u64, symbol: "${compiler.ARM64_CONST_GETTER}k0", kind: .Branch26, addend: 0i64 },
+        compiler.RelocSite { section: .Text, at: 0u64, symbol: "_memcpy", kind: .Branch26, addend: 0i64 },
+    ])
+    let obj_dropped = make_obj("_blood$$dropped_fn", 0x22u8, [])
+    let obj_a = make_obj("_blood$$a_fn", 0x33u8, [
+        compiler.RelocSite { section: .Text, at: 0u64, symbol: "${compiler.ARM64_C_IMPORT}puts", kind: .Jump26, addend: 0i64 },
+        compiler.RelocSite { section: .Text, at: 0u64, symbol: "___blood_rt_helper", kind: .Branch26, addend: 0i64 },
+    ])
+
+    // In-memory baseline (sorted by symbol: _blood$$a_fn, _blood$$z_fn)
+    let mem_native = Set.new<str>()
+    let _ = mem_native.insert("_blood$$a_fn")
+    let _ = mem_native.insert("_blood$$z_fn")
+    let mem_imports = Set.new<str>()
+    let _ = mem_imports.insert("_blood$$extra_provider")
+    let mem_plan = DevUnits { objects: [obj_a.clone(), obj_z.clone()] }
+    dev_crossings(mut mem_plan, Map.new<str, ()>(), mem_native, move mem_imports)
+
+    // Spilled path across two batch files, including a dropped object in batch 0
+    let dir = dev_create_staged_dir("")?
+    defer dev_cleanup_staged_dir(dir.clone())
+    let (file0, spans0) = dev_spill_obj_batch(dir, 0u32, [obj_z.clone(), obj_dropped])?
+    let (file1, spans1) = dev_spill_obj_batch(dir, 1u32, [obj_a.clone()])?
+    let staged_entries = [
+        StagedObjEntry { sym: "_blood$$a_fn", file_idx: 1u32, offset: spans1[0].0, len: spans1[0].1 },
+        StagedObjEntry { sym: "_blood$$z_fn", file_idx: 0u32, offset: spans0[0].0, len: spans0[0].1 },
+    ]
+    let staged_batch = StagedObjBatch { dir: dir.clone(), files: [file0, file1], entries: staged_entries }
+    let staged_native = Set.new<str>()
+    let _ = staged_native.insert("_blood$$a_fn")
+    let _ = staged_native.insert("_blood$$z_fn")
+    let staged_imports = Set.new<str>()
+    let _ = staged_imports.insert("_blood$$extra_provider")
+    let staged_plan = DevUnits {}
+    let relocs_a: Vec<str> = [r.symbol.clone() for r in obj_a.relocs if dev_crossing_is_candidate(r.symbol)]
+    let relocs_z: Vec<str> = [r.symbol.clone() for r in obj_z.relocs if dev_crossing_is_candidate(r.symbol)]
+    dev_crossings_staged(mut staged_plan, ["_blood$$a_fn", "_blood$$z_fn"], [relocs_a, relocs_z], staged_native, move staged_imports)
+
+    assert blood_core.packed(staged_plan.edges) == blood_core.packed(mem_plan.edges)
+    let loaded = dev_load_staged_objects(staged_batch)?
+    assert loaded.len() == mem_plan.objects.len()
+    assert blood_core.packed(loaded) == blood_core.packed(mem_plan.objects)
+
+    dev_cleanup_staged_dir(dir.clone())
+    let exists_after = provide { std.sys.SystemFs } { std.sys.Fs.exists(dir) ?? false }
+    assert !exists_after
+}

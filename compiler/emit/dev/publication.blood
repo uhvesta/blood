@@ -10,7 +10,9 @@ priv fn dev_arm64_error(err: blood.dev.BackendFault) -> EmitFault {
 /// Hold dev_lock for this stream. Return the published image for dev_commit;
 /// a decline does not create an index or disturb the previous receipt.
 pub fn dev_cold(move plan: DevPlan, path: str, move request: DevCold, planner_stamp: blood.Hash) -> Option<DevIndex<DevEmpty>> needs { std.os.Libc } fails { EmitFault, blood.dev.BackendFault } {
-    let DevCold { source, emitter, cache, clang, toolchain: tc, workers, native_pin } = move request
+    let DevCold { source, emitter, cache, clang, toolchain: tc, workers, native_pin, staged_units } = move request
+    let staged_cleanup_dir = match staged_units { .Some(s) => s.dir.clone(), .None => "" }
+    defer { if staged_cleanup_dir != "" { dev_cleanup_staged_dir(staged_cleanup_dir) } }
     if !(compiler.target_from_triple(source.rt.target) is .Some(.Aarch64MacOs)) { return .None }
     let (units, directory) = match move plan {
         .Projected { objects, directory } => (objects, directory)
@@ -31,7 +33,11 @@ pub fn dev_cold(move plan: DevPlan, path: str, move request: DevCold, planner_st
         cache, move source, clang, toolchain, workers, native_pin,
     )?
     if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
-    let image = blood.dev_arm64.publish_objects(units, provider, path)?
+    let publish_units = match move staged_units {
+        .Some(staged) => dev_load_staged_objects(move staged)?
+        .None => move units
+    }
+    let image = blood.dev_arm64.publish_objects(publish_units, provider, path)?
     .Some(DevIndex { image, directory, version: DevVersion { planner_stamp }, state: DevEmpty {} })
 }
 
