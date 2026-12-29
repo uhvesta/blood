@@ -947,7 +947,7 @@ fn finish_closed_program_with_digests(target: str, entry_seed: CloseEntrySeed, m
     let final_units: Vec<FinalUnit> = Vec.with_capacity<FinalUnit>(units.len())
     let at: u64 = 0
     for lu in move units {
-        final_units.push(FinalUnit { id: unit_ids[at], content: lu.id, content_digest: content_digests[at], unit: lu })
+        final_units.push(FinalUnit { id: unit_ids[at], content: lu.id, content_digest: content_digests[at], unit: move lu })
         at += 1
     }
     let unit_by_id = Map.with_capacity<blood.link.UnitId, u64>(final_units.len())

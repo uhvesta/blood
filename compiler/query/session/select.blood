@@ -354,6 +354,12 @@ pub fn QuerySession.release_cohort(mut cs: QuerySession, root: blood_core.Produc
     let link = blood_core.Product { phase: .Link, ..root }
     let _ = cs.reader.links.remove(link)
     let _ = cs.cohort_index.remove(link)
+    let _ = cs.closed_full.remove(link)
+    let drop_batches: Vec<(blood_core.Product, blood_core.ContentDigest)> = []
+    for k in cs.closed_batch.keys_view() {
+        if k.0 == link { drop_batches.push(k) }
+    }
+    for k in drop_batches { let _ = cs.closed_batch.remove(k) }
     let drop_keys: Vec<(blood_core.Product, blood_core.Product)> = []
     for k in cs.reader.members.keys_view() {
         if k.0 == link { drop_keys.push(k) }

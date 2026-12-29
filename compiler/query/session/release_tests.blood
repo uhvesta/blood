@@ -1627,3 +1627,55 @@ test "drop_non_close_facets drops non-close facets while preserving DevInput and
         }
     }
 }
+
+test "conduct_close_full_predecoded drops pre.slots on success and release_cohort drops memoized ClosedBundles" {
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            std.sys.Fs.make_dir_all("/cache")?
+            let cuts = blood.store_v2.Cuts {}
+            blood.store_v2.initialize("/store", IMAGE_WRITER, IMAGE_BRANCH, mut cuts)?
+            let main_id = blood_core.DefId { hi: IMAGE_WRITER, lo: 1 }
+            let root = member_product(main_id, .Link)
+            let other = member_product(blood_core.DefId { hi: IMAGE_WRITER, lo: 2 }, .Link)
+            let request = image_request(main_id, .Link)
+            let src = "pub fn main() -> u64 { helper(3) }\nfn helper(x: u64) -> u64 { x + 7 }"
+
+            let cs = real_check(src, request.clone())?
+            defer cs.close()
+            let link = cs.selected_link(root)?
+            let bundle = cs.closed(root)?
+            assert cs.closed_full.contains(root)
+
+            // Pre-decode and run `conduct_close_full_predecoded`: `pre.slots` is cleared on success
+            // while `pre.index` and `pre.reads` remain populated for read-witness replay.
+            let keys: Vec<DevKey> = [row.key for row in link.units]
+            let pre = predecode_close_units(mut cs.reader.wave, keys.view_of())?
+            assert pre.slots.len() == keys.len()
+            let recorder = WaveRecorder.new(cs.reader.cache.pin.fence.head, root)
+            recorder.settled = move cs.reader.wave.computed
+            recorder.pinned = move cs.reader.wave.parameters
+            recorder.memo = move cs.reader.wave.memo
+            let res = try conduct_close_full_predecoded(mut recorder, link, mut pre)
+            cs.reader.wave.computed = move recorder.settled
+            cs.reader.wave.parameters = move recorder.pinned
+            cs.reader.wave.memo = move recorder.memo
+            let got = res?
+            assert got.units.len() == bundle.units.len()
+            assert pre.slots.len() == 0
+            assert pre.index.len() == keys.len()
+            assert pre.reads == 2u64 * keys.len()
+
+            // `release_cohort` drops `closed_full` and `closed_batch` entries for `root` only.
+            let bk1 = blood_core.ContentDigest { a: 1, b: 0, c: 0, d: 0 }
+            let bk2 = blood_core.ContentDigest { a: 2, b: 0, c: 0, d: 0 }
+            cs.closed_full.insert(other, bundle.clone())
+            cs.closed_batch.insert((root, bk1), bundle.clone())
+            cs.closed_batch.insert((other, bk2), bundle.clone())
+            cs.release_cohort(root)
+            assert !cs.closed_full.contains(root)
+            assert cs.closed_full.contains(other)
+            assert !cs.closed_batch.contains((root, bk1))
+            assert cs.closed_batch.contains((other, bk2))
+        }
+    }
+}

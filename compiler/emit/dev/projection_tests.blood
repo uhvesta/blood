@@ -276,3 +276,38 @@ test "compiler/emit/dev non-test sources never clone selection.contract" {
         }
     }
 }
+
+test "dev_image_trim_for_exec clears arm64 function table while preserving execution metadata" {
+    let fns = Map.new<str, blood.dev_arm64.Symbol>()
+    fns.insert("_test_fn", blood.dev_arm64.Symbol {
+        entry: 0x1000u64,
+        body: 0x1100u64,
+        capacity: 128u64,
+    })
+    let img = blood.dev_arm64.Image {
+        functions: fns,
+        imports: blood.dev_arm64.Imports { rpath: "/tmp/provider" },
+        mach: blood.dev_arm64.Mach {
+            main: 0u64, got: 0u64, data: 0u64, link: 0u64,
+            trie: 0u64, symtab: 0u64, locals: 0u64, indirect: 0u64,
+            strings: 0u64, names: 0u64, limit: 0u64, size: 12288u64,
+        },
+        space: blood.dev_arm64.Space { entries: 0u64, entries_end: 4096u64, tail: 4096u64 },
+        path: "/tmp/cohort.bin",
+        inode: 42u64,
+        modified: 99i64,
+        stats: blood.dev_arm64.BackendStats {
+            compile_ns: 0u64, patch_ns: 0u64, sign_ns: 0u64, total_ns: 0u64,
+            bytes_compiled: 0u64, pages_rehashed: 0u64, total_pages: 0u64,
+            functions_compiled: 0u64, overflowed_slot: false,
+        },
+    }
+    let trimmed = dev_image_trim_for_exec(.Arm64(img))
+    let .Arm64(out) = trimmed else { assert false; return }
+    assert out.functions.len() == 0u64
+    assert out.path == "/tmp/cohort.bin"
+    assert out.imports.rpath == "/tmp/provider"
+    assert out.mach.size == 12288u64
+    assert out.inode == 42u64
+    assert out.modified == 99i64
+}
