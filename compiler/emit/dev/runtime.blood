@@ -391,7 +391,7 @@ priv fn dev_provider_request_with(
             )
             if pre_ir_key is .Some(k) {
                 if blood.dev_arm64.probe_pre_ir(cache, k) is .Some((provisioned, meta)) {
-                    if (try blood.codec.unpack<Vec<ParGlueRef>>(meta.view_of())).ok() is .Some(glue) {
+                    if blood.codec.unpack_bytes<Vec<ParGlueRef>>(meta.view_of()) is .Some(glue) {
                         let source = blood.dev.RuntimeSource {
                             rt: pending.rt, helpers: [], dependencies: blood.codec.pack(ctx.emitter),
                             bridges, edges,
