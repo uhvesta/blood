@@ -412,7 +412,7 @@ fn k2_build_cohort_in_session(
         let _ = blood.drive_core.advance_span(mut prof, mut phase, .Emit)
         let capture: NativeProofCapture = if env.cold { .Off } else { k2_verdicts_cohort_proof_capture(disk, h, env.native, native_route_for_backend(backend), eligible_ids.view_of(), eligible_tests.view_of(), env.picked_ids) }
         let direct_release = blood.emit.DevSessionRelease { allow: can_release && !(backend is .X64) }
-        let assembled = try qv2_host_batch_image_with_release(mut cs, mut disk, h.identity, move batch, .Test, env.native, sources, dev_cache, dest, Option<blood.emit.DevBackend>.Some(backend), "cohort:${env.key.pkg}", capture, mut direct_release)
+        let assembled = try qv2_host_batch_image_with_release(mut cs, mut disk, h.identity, move batch, .Test, env.native, move sources, dev_cache, dest, Option<blood.emit.DevBackend>.Some(backend), "cohort:${env.key.pkg}", capture, mut direct_release)
         if direct_release.released { session_state = .Released }
         let emit_ns = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
         if emit_ns > 0 && k2_wants_slow_items(prof) {
@@ -442,7 +442,7 @@ fn k2_build_cohort_in_session(
             .Ok((.None, link_obs)) => {
                 k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, env.native, link_obs)
                 if h.policy.strict || h.policy.jit { return K2PreparedCohort.singleton() }
-                direct_sources = .Some(sources)
+                direct_sources = move direct_release.fallback_sources
                 direct_fallback_closed = move direct_release.fallback_closed
             }
             .Err(_) => {
