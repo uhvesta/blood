@@ -1,0 +1,41 @@
+namespace blood.query;
+
+test "should_order_band covers Contract, Check, and Access only" {
+    assert should_order_band(member_rank(.Contract))
+    assert should_order_band(member_rank(.Check))
+    assert should_order_band(member_rank(.Access))
+    assert !should_order_band(member_rank(.Expand))
+    assert !should_order_band(member_rank(.Instance))
+    assert !should_order_band(member_rank(.Link))
+}
+
+test "sort_ready_band prioritizes depth, then reader fan-in, then started, then arrival" {
+    let todo: Vec<PendingClaim> = [
+        PendingClaim { depth: 0, readers: [], started: false },
+        PendingClaim { depth: 2, readers: [], started: false },
+        PendingClaim { depth: 1, readers: [0], started: false },
+        PendingClaim { depth: 1, readers: [0, 1, 2], started: false },
+        PendingClaim { depth: 1, readers: [0], started: true },
+    ]
+    let band: Vec<u64> = [0, 1, 2, 3, 4]
+    let at = sort_ready_band(mut band, 0, todo.view_of())
+    assert at == 0
+    assert band == [1, 3, 4, 2, 0]
+
+    // Already-ordered slice returns `at` without mutating.
+    let at2 = sort_ready_band(mut band, 1, todo.view_of())
+    assert at2 == 1
+    assert band == [1, 3, 4, 2, 0]
+}
+
+test "sort_ready_band compacts from nonzero cursor when unsorted" {
+    let todo: Vec<PendingClaim> = [
+        PendingClaim { depth: 5, readers: [], started: false },
+        PendingClaim { depth: 0, readers: [], started: false },
+        PendingClaim { depth: 3, readers: [1], started: false },
+    ]
+    let band: Vec<u64> = [0, 1, 2]
+    let at = sort_ready_band(mut band, 1, todo.view_of())
+    assert at == 0
+    assert band == [2, 1]
+}
