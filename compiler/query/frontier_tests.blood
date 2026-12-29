@@ -4785,14 +4785,12 @@ test "band 2 rounds pair large Access rings and dag_pair prioritizes larger ring
 
 test "canonical_cold admits seeded waves while canonical_install preserves std prefix ordinals" {
     let prefix = StdPrefix {
-        memo_size: 16u64,
-        memo_digest: blood_core.ContentDigest.zero(),
-        memo_root: blood_core.ContentDigest.zero(),
+        members: 1u32,
         intern_len: 10u32,
-        intern_size: 16u64,
         intern_digest: blood_core.ContentDigest.zero(),
-        members: 1u64,
-        library_digest: blood_core.ContentDigest.zero(),
+        intern_size: 16u64,
+        memo_size: 16u64,
+        memo_root: blood_core.ContentDigest.zero(),
     }
     let req = cutoff_request()
     let wave = Wave { domains: req.domains, parameters: Map.new(), reconcile: true }
