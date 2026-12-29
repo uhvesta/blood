@@ -1019,6 +1019,7 @@ pub struct DevSessionRelease {
     pub allow: bool = false
     pub released: bool = false
     pub fallback_closed: Option<blood.query.ClosedBundle> = .None
+    pub fallback_sources: Option<Map<blood.link.UnitId, compiler.UnitSource>> = .None
 }
 
 priv fn dev_project_checked_with(
@@ -1147,6 +1148,20 @@ priv fn dev_roots(prog: blood.query.ClosedBundle) -> DevRoots fails { EmitFault 
 }
 
 /// Close and verify one K2 selection without probing the C compiler or `libLLVM`.
+priv fn dev_populate_dir_bodies(selection: DevSelection, rows: Vec<blood.query.DevRow>, mut dir: DevDirectory) fails { EmitFault } {
+    let n_rows = rows.len()
+    if dir.bodies.len() < n_rows { dir.bodies.reserve(n_rows - dir.bodies.len()) }
+    if n_rows > 0u64 {
+        let stamp_buf: Vec<u8> = Vec.with_capacity_u8(512u64)
+        let stamp_hasher = std.hash.Blake3.derive_key_from_cv(DEV_BODY_CV)
+        for row in rows {
+            let stamp = selected_stamp_into(row, selection, mut stamp_buf, mut stamp_hasher)
+            dir.bodies.insert(row.memo, DevBody { symbol: "", owner: row.owner.clone(), stamp, signature: row.signature, uses: 0 })
+        }
+    }
+    if dir.bodies.len() != n_rows { fail EmitFault.BodyGap { item: "query", reason: "duplicate unit" } }
+}
+
 priv fn dev_prepare_selection(mut cs: blood.query.QuerySession, mut selection: DevSelection, mut dir: DevDirectory, start: u64) -> DevPreparedSelection needs { std.os.Libc, std.sys.Fs } fails { EmitFault, blood.dev.Fallback } {
     dev_prepare_selection_with(mut cs, mut selection, mut dir, start, .None)?
 }
@@ -1185,17 +1200,10 @@ priv fn dev_prepare_selection_with_release(mut cs: blood.query.QuerySession, mut
     let is_x64 = selection.contract.backend is .X64
     if is_x64 { prog.rt_mode = .Resident }
     let check = dev_closure_labels_with(prog, layer1)?
-    let n_rows = selection.rows.len()
-    if dir.bodies.len() < n_rows { dir.bodies.reserve(n_rows - dir.bodies.len()) }
-    if n_rows > 0u64 {
-        let stamp_buf: Vec<u8> = Vec.with_capacity_u8(512u64)
-        let stamp_hasher = std.hash.Blake3.derive_key_from_cv(DEV_BODY_CV)
-        for row in selection.rows {
-            let stamp = selected_stamp_into(row, selection, mut stamp_buf, mut stamp_hasher)
-            dir.bodies.insert(row.memo, DevBody { symbol: "", owner: row.owner.clone(), stamp, signature: row.signature, uses: 0 })
-        }
+    match selection.contract.selection {
+        .Single(_) => dev_populate_dir_bodies(selection, selection.rows, mut dir)?
+        .Batch(b) => dev_populate_dir_bodies(selection, b.link.units, mut dir)?
     }
-    if dir.bodies.len() != selection.rows.len() { fail EmitFault.BodyGap { item: "query", reason: "duplicate unit" } }
     let roots = dev_roots(prog)?
     let backend = if is_x64 { "x64" } else { "arm64" }
     let planned = std.rt.monotonic_ns()
