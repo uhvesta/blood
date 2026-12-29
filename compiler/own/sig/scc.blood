@@ -714,40 +714,59 @@ priv fn sg_run_solve_slot(mut slot: SgSolveSlot, members: [SccMemberInput], cfgs
 /// types cross back and `solve_live` is never run. Reuses a matching cached `SgMemberBase`
 /// when it agrees with `seed_gen`, returning a fresh base on a miss.
 priv fn sg_solve_prepared_out(input: SccMemberInput, cfg: blood.cfg.Cfg, cached: Option<SgMemberBase>, seed_gen: [u64], cur: Vec<blood.FactsSig>, me: u64, known: Vec<TypeOwn>, prep: SgMemberPrep, need_known: bool, keep_held: bool) -> SgSolveOut fails { blood.Unsupported } {
-    if !keep_held && prep.cache_full {
+    if !keep_held {
         let (slot_sigs, self_sig, group_sigs) = sg_prepared_sigs(input, cur, me, prep)
-        if cached is Option.Some { value: b } && sg_base_matches(b, prep.seed_members.view_of(), seed_gen) && b.state is SgMemberBaseState.Ready { g, domains, mode } {
-            let oracle = build_callee_oracle_owned_tables(g, input.self_row, input.env, domains, move slot_sigs, move self_sig, move group_sigs, input.target_os_mask)?
+        if prep.cache_full {
+            if cached is Option.Some { value: b } && sg_base_matches(b, prep.seed_members.view_of(), seed_gen) && b.state is SgMemberBaseState.Ready { g, domains, mode } {
+                let oracle = build_callee_oracle_owned_tables(g, input.self_row, input.env, domains, move slot_sigs, move self_sig, move group_sigs, input.target_os_mask)?
+                let (_, sig, _, _) = sg_solve_from_mode(input, g, domains, mode, oracle, prep.calls_group)?
+                let type_own = if need_known { domains.type_own.clone() } else { [] }
+                return SgSolveOut { sig, type_own, solved: Option.None, base: Option.None }
+            }
+            let g = cfg.clone()
+            let memo = type_memo_new()
+            let domains = sg_solve_domains(input, mut g, slot_sigs, known, mut memo)?
+            let oracle = build_callee_oracle_owned(g, input.self_row, input.env, mut domains, move slot_sigs, move self_sig, move group_sigs, mut memo, true, input.target_os_mask)?
+            g.validate()?
+            let mode = build_mode_with(g, input.env, domains, oracle)?
             let (_, sig, _, _) = sg_solve_from_mode(input, g, domains, mode, oracle, prep.calls_group)?
             let type_own = if need_known { domains.type_own.clone() } else { [] }
+            let base = sg_make_base(move SgMemberBaseState.Ready { g: move g, domains: move domains, mode: move mode }, prep.seed_members.view_of(), seed_gen)
+            return SgSolveOut { sig, type_own, solved: Option.None, base: move base }
+        }
+        if cached is Option.Some { value: b } && sg_base_matches(b, prep.seed_members.view_of(), seed_gen) && b.state is SgMemberBaseState.PreSeed { g, domains: bd } {
+            let domains = bd.clone()
+            let memo = type_memo_new()
+            let oracle = build_callee_oracle_owned(g, input.self_row, input.env, mut domains, move slot_sigs, move self_sig, move group_sigs, mut memo, true, input.target_os_mask)?
+            g.validate()?
+            let mode = build_mode_with(g, input.env, domains, oracle)?
+            let (_, sig, _, _) = sg_solve_from_mode(input, g, domains, mode, oracle, prep.calls_group)?
+            let type_own = if need_known { domains.type_own } else { [] }
             return SgSolveOut { sig, type_own, solved: Option.None, base: Option.None }
         }
         let g = cfg.clone()
         let memo = type_memo_new()
         let domains = sg_solve_domains(input, mut g, slot_sigs, known, mut memo)?
-        let oracle = build_callee_oracle_owned(g, input.self_row, input.env, mut domains, move slot_sigs, move self_sig, move group_sigs, mut memo, true, input.target_os_mask)?
+        let domains_work = domains.clone()
+        let oracle = build_callee_oracle_owned(g, input.self_row, input.env, mut domains_work, move slot_sigs, move self_sig, move group_sigs, mut memo, true, input.target_os_mask)?
         g.validate()?
-        let mode = build_mode_with(g, input.env, domains, oracle)?
-        let (_, sig, _, _) = sg_solve_from_mode(input, g, domains, mode, oracle, prep.calls_group)?
-        let type_own = if need_known { domains.type_own.clone() } else { [] }
-        let base = sg_make_base(move SgMemberBaseState.Ready { g: move g, domains: move domains, mode: move mode }, prep.seed_members.view_of(), seed_gen)
+        let mode = build_mode_with(g, input.env, domains_work, oracle)?
+        let (_, sig, _, _) = sg_solve_from_mode(input, g, domains_work, mode, oracle, prep.calls_group)?
+        let type_own = if need_known { domains_work.type_own } else { [] }
+        let base = sg_make_base(move SgMemberBaseState.PreSeed { g: move g, domains: move domains }, prep.seed_members.view_of(), seed_gen)
         return SgSolveOut { sig, type_own, solved: Option.None, base: move base }
     }
     let (core, base) = sg_solve_prepared_cached(input, cfg, cached, seed_gen, cur, me, known, prep)?
-    if keep_held {
-        let SgSolvedCore { g, domains, mode, oracle, flow, cross, sig, breach } = core
-        let live = solve_live(g, domains, mode, flow, oracle)
-        let s = SgSolved { g, domains, mode, oracle, flow, live, cross, sig, breach }
-        return sg_pack_held(move s, need_known, move base)
-    }
-    let SgSolvedCore { domains, sig, .. } = core
-    let type_own = if need_known { domains.type_own } else { [] }
-    SgSolveOut { sig, type_own, solved: Option.None, base: move base }
+    let SgSolvedCore { g, domains, mode, oracle, flow, cross, sig, breach } = core
+    let live = solve_live(g, domains, mode, flow, oracle)
+    let s = SgSolved { g, domains, mode, oracle, flow, live, cross, sig, breach }
+    sg_pack_held(move s, need_known, move base)
 }
 
 priv struct SgCloseJob {
     priv cfg: blood.cfg.Cfg
     priv kept: Option<SgSolved>
+    priv base: Option<SgMemberBase>
     priv dirty: bool
     priv publish: Option<blood.FactsSig>
 }
@@ -758,7 +777,24 @@ priv struct SgCloseSlot {
     priv out: Option<Result<SgMember, SccGap>> = Option.None
 }
 
-priv fn sg_run_close_slot(mut slot: SgCloseSlot, members: [SccMemberInput], preps: [SgMemberPrep], cur: Vec<blood.FactsSig>, known: [Vec<TypeOwn>], recursive: bool) {
+priv fn sg_solve_from_base(input: SccMemberInput, move base: SgMemberBase, cur: Vec<blood.FactsSig>, me: u64, prep: SgMemberPrep) -> SgSolved fails { blood.Unsupported } {
+    let (slot_sigs, self_sig, group_sigs) = sg_prepared_sigs(input, cur, me, prep)
+    match move base.state {
+        SgMemberBaseState.Ready { g, domains, mode } => {
+            let oracle = build_callee_oracle_owned_tables(g, input.self_row, input.env, domains, move slot_sigs, move self_sig, move group_sigs, input.target_os_mask)?
+            let (cross, sig, breach, flow) = sg_solve_from_mode(input, g, domains, mode, oracle, prep.calls_group)?
+            let live = solve_live(g, domains, mode, flow, oracle)
+            SgSolved { g, domains, mode, oracle, flow, live, cross, sig, breach }
+        }
+        SgMemberBaseState.PreSeed { g, domains } => {
+            let memo = type_memo_new()
+            let oracle = build_callee_oracle_owned(g, input.self_row, input.env, mut domains, move slot_sigs, move self_sig, move group_sigs, mut memo, true, input.target_os_mask)?
+            sg_solve_rest(input, move g, move domains, move oracle, prep.calls_group)?
+        }
+    }
+}
+
+priv fn sg_run_close_slot(mut slot: SgCloseSlot, members: [SccMemberInput], preps: [SgMemberPrep], seed_gen: [u64], cur: Vec<blood.FactsSig>, known: [Vec<TypeOwn>], recursive: bool) {
     let job_opt = std.mem.replace<Option<SgCloseJob>>(mut slot.job, Option.None)
     let Option.Some { value: job } = job_opt else { return }
     let k = slot.member
@@ -766,7 +802,12 @@ priv fn sg_run_close_slot(mut slot: SgCloseSlot, members: [SccMemberInput], prep
         (false, Option.Some { value: s }) => Result.Ok(s)
         _ => {
             let res = if recursive && k < preps.len() {
-                try sg_solve_prepared(members[k], move job.cfg, cur, k, known[k], preps[k])
+                match move job.base {
+                    Option.Some { value: b } if sg_base_matches(b, preps[k].seed_members.view_of(), seed_gen) => {
+                        try sg_solve_from_base(members[k], move b, cur, k, preps[k])
+                    }
+                    _ => try sg_solve_prepared(members[k], move job.cfg, cur, k, known[k], preps[k])
+                }
             } else {
                 try sg_solve(members[k], move job.cfg, cur, k, known[k], recursive)
             }
@@ -1237,43 +1278,62 @@ priv fn solve_scc_sigs_with_options(members: Vec<SccMemberInput>, width: u64, fa
             }
         }
     }
-    // Release cached bases before close_slots so they do not overlap `CheckedBody`s in peak RSS.
-    sg_drop_opts<SgMemberBase>(mut bases, width)
-    // Last member first, so each kept solve moves out of `held` by `pop`, never copied.
+    // When `keep_held` is true, `held` already has the converged solves, so release cached bases
+    // before close_slots. Otherwise move each cached base into its close job so the close pass
+    // reuses `g`/`domains`/`mode` without re-solving domains or cloning `cfg`.
+    if keep_held || !recursive {
+        sg_drop_opts<SgMemberBase>(mut bases, width)
+    }
+    // Last member first, so each kept solve and cached base moves out by `pop`, never copied.
     let close_slots: Vec<SgCloseSlot> = Vec.with_capacity(n)
     let k = n
     while k > 0 {
         k = k - 1
         let kept: Option<SgSolved> = held.pop() ?? Option<SgSolved>.None
+        let base_k: Option<SgMemberBase> = bases.pop() ?? Option<SgMemberBase>.None
         let cfg_k = cfgs.pop() ?? fail sg_malformed(0)
         let publish: Option<blood.FactsSig> = if recursive { Option.Some { value: cur[k].clone() } } else { Option<blood.FactsSig>.None }
         let dirty_k = dirty[k]
         close_slots.push(SgCloseSlot {
             member: k,
-            job: Option.Some { value: SgCloseJob { cfg: cfg_k, kept, dirty: dirty_k, publish } },
+            job: Option.Some { value: SgCloseJob { cfg: cfg_k, kept, base: base_k, dirty: dirty_k, publish } },
         })
     }
     let close_members = members.view_of()
     let close_preps = preps.view_of()
+    let close_seed_gen = seed_gen.view_of()
     let close_known = known.view_of()
     if width > 1 && n >= SCC_PAR_MIN {
-        let close_all: [SgCloseSlot] = close_slots.view_of_mut()
         provide { std.tasks.Tasks = std.tasks.PoolTasks } {
-            let step = sg_chunk_len(width, std.tasks.Tasks.width(), n)
+            let pool_w = std.tasks.Tasks.width()
+            let step = if width < pool_w { sg_chunk_len(width, pool_w, n) } else { 1u64 }
+            if pool_w > 1u64 && step == 1u64 && recursive && preps.len() == n {
+                close_slots.sort_by(|a: SgCloseSlot, b: SgCloseSlot| -> std.Ordering {
+                    let ca = preps[a.member].op_cost
+                    let cb = preps[b.member].op_cost
+                    if ca > cb { std.Ordering.Less } else if ca < cb { std.Ordering.Greater } else { b.member.cmp(a.member) }
+                })
+            }
+            let close_all: [SgCloseSlot] = close_slots.view_of_mut()
             std.tasks.par_for_chunks_mut<SgCloseSlot>(mut close_all, step, |_c: u64, mut part: [SgCloseSlot]| -> () {
-                for j in 0..part.len() { sg_run_close_slot(mut part[j], close_members, close_preps, cur, close_known, recursive) }
+                for j in 0..part.len() { sg_run_close_slot(mut part[j], close_members, close_preps, close_seed_gen, cur, close_known, recursive) }
             })
         }
     } else {
         for j in 0..n {
-            sg_run_close_slot(mut close_slots[j], close_members, close_preps, cur, close_known, recursive)
+            sg_run_close_slot(mut close_slots[j], close_members, close_preps, close_seed_gen, cur, close_known, recursive)
         }
     }
+    let slot_of_member: Vec<u64> = Vec.filled(n, 0u64)
+    for j in 0..n { slot_of_member[close_slots[j].member] = j }
     let solved_rev: Vec<CheckedBody> = []
     let diags_rev: Vec<Vec<blood.Diag>> = []
-    for j in 0..n {
+    let idx = n
+    while idx > 0 {
+        idx = idx - 1
+        let j = slot_of_member[idx]
         let out_opt = std.mem.replace<Option<Result<SgMember, SccGap>>>(mut close_slots[j].out, Option.None)
-        let out = out_opt ?? fail sg_malformed(j.to_u32())
+        let out = out_opt ?? fail sg_malformed(idx.to_u32())
         match move out {
             Result.Ok(member) => {
                 let SgMember { solved, diags } = member
