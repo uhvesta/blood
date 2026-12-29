@@ -91,21 +91,108 @@ priv fn dev_closure_labels_with(prog: blood.query.ClosedBundle, layer1: Option<L
 }
 
 /// Required for every cold publish, including a miss after a graph diff.
+/// Streams units through `blood.link.LinkCheckSession` by borrow (zero clone of `prog.units` /
+/// `prog.consts`, and only one decoded `BirFunction` body resident at a time).
 priv fn dev_checked_closure(prog: blood.query.ClosedBundle, move check: DevClosure) -> DevClosure fails { EmitFault } {
     let (first, abi) = match prog.entry {
         .Main { entry_unit, .. } => (entry_unit, compiler.EntryAbi.Program)
         .Tests { dispatch_unit, .. } => (dispatch_unit, compiler.EntryAbi.Report)
         .Exports => return DevClosure { decline: "library" }
     }
-    if first >= prog.units.len() { fail EmitFault.BodyGap { item: "entry", reason: "unknown entry unit" } }
-    let verify_cap = if prog.units.len() > check.optimized.len() { prog.units.len() - check.optimized.len() } else { 0u64 }
+    let n_units = prog.units.len()
+    if first >= n_units { fail EmitFault.BodyGap { item: "entry", reason: "unknown entry unit" } }
+    let verify_cap = if n_units > check.optimized.len() { n_units - check.optimized.len() } else { 0u64 }
     check.verified = Map.with_capacity(verify_cap)
-    let entry = prog.units[first].unit.id
-    let units: Vec<blood.link.LinkUnit> = [u.unit.clone() for u in prog.units]
-    let consts: Vec<blood.Baked> = [c.baked.clone() for c in prog.consts]
+
     let rt: Vec<blood.link.RtBinding> = [blood.link.RtBinding { name: r.name.clone(), id: prog.units[r.unit_index].content } for r in prog.runtime]
-    let linked = try {
-        blood.link.link_bir_named(units, prog.sigs, consts, [], rt, prog.target, abi, .Some(entry), .AllowWithProof, .Refuse, .Require, prog.nominal_keys)?
+    let targets = Set.new<u32>()
+    let pending_verify: Vec<(u64, u32)> = Vec.with_capacity(verify_cap)
+    let decline = ""
+
+    let check_ok = try {
+        let sess = blood.link.LinkCheckSession.begin(
+            n_units, prog.consts.len(), prog.units[first].unit, prog.sigs, prog.target, abi, prog.nominal_keys,
+        )?
+        // Pass 1: ingest unit headers, types, hashes, and metadata in link order (entry at slot 0).
+        for pos in 0..n_units {
+            let index = if pos == 0 { first } else if pos <= first { pos - 1 } else { pos }
+            sess.place_unit_header(pos, prog.units[index].unit)?
+        }
+        // Pass 1b-1e: register constants, complete nominals/results, bake const values, attach runtime,
+        // check coverage/layouts/entry — all without cloning `prog.units` or `prog.consts`.
+        for ci in 0..prog.consts.len() {
+            sess.add_const_pending(ci, prog.consts[ci].baked)?
+        }
+        sess.complete_nominals(.AllowWithProof)?
+        for pi in 0..sess.pending_const_count() {
+            let src = sess.pending_const_source(pi)
+            sess.add_const_value(pi, prog.consts[src].baked)?
+        }
+        sess.finish_tables(move rt, prog.sigs)?
+
+        // Pass 2: stream one decoded/relocated BirFunction at a time through BIR/proof/call-ABI
+        // verification and dev route checks, dropping each body immediately after inspection.
+        let vm = try { blood.prove.VerifiedModule.new(sess.m)? } catch {
+            blood.prove.BirFault { .. } => fail compiler.InvalidBir { rule: compiler.VerifyRule.DefRange }
+        }
+        vm.set_has_entry(true)
+        let abi_memo = compiler.abi_memo(sess.m)
+        let probe: Vec<compiler.BirRef> = Vec.new()
+        let seen_exports: Map<str, u32> = Map.new()
+        let rt_utf8_found = false
+        let uses_process = false
+
+        for pos in 0..n_units {
+            let index = if pos == 0 { first } else if pos <= first { pos - 1 } else { pos }
+            let unit = prog.units[index]
+            let f = sess.check_one_unit(
+                pos, unit.unit, mut vm, mut abi_memo, mut probe, mut seen_exports, mut rt_utf8_found, mut uses_process,
+            )?
+            if f.counted is .None {
+                let label = check.owner.get(unit.id) ?? ""
+                fail EmitFault.BodyGap { item: label, reason: "missing solved function frame" }
+            }
+            for block in f.blocks {
+                for inst in block.insts {
+                    match inst.op {
+                        .CCall { sig, .. } => for callback in sig.callbacks {
+                            if callback.target is .Some(code) { targets.insert(code); () }
+                        }
+                        _ => ()
+                    }
+                }
+            }
+            if pos == 0 && abi is .Program && f.params.len() == 0u64 && f.fails is .None && f.return_type.to_u64() < sess.m.types.len() {
+                match sess.m.types[f.return_type.to_u64()] {
+                    .Unit => {
+                        check.simple_main = true
+                        check.simple_main_ret_u8 = false
+                    }
+                    .Scalar { scalar: .U8 } => {
+                        check.simple_main = true
+                        check.simple_main_ret_u8 = true
+                    }
+                    _ => ()
+                }
+            }
+            let in_opt = check.optimized.contains(unit.id)
+            let std_signal_safe = f.signal_safe && (in_opt || check.std_missed.contains(unit.id))
+            let gap = if std_signal_safe { dev_op_route_gap(f) } else { dev_route_gap(f) }
+            if gap is .Some(why) {
+                if decline == "" {
+                    let label = check.owner.get(unit.id) ?? ""
+                    decline = "$why: $label"
+                }
+            } else if !in_opt {
+                if std_signal_safe {
+                    let _ = check.companion.insert(unit.id, DEV_SIGNAL_SAFE_GAP.clone())
+                } else {
+                    pending_verify.push((index, f.def))
+                }
+            }
+        }
+        sess.finish_utf8_check(rt_utf8_found)?
+        true
     } catch {
         compiler.InvalidBir { rule } => fail EmitFault.BodyGap { item: "dev", reason: "invalid BIR: rule ${compiler.rule_code(rule)}" }
         std.Malformed { at } => fail EmitFault.Malformed { item: "dev", at }
@@ -113,75 +200,28 @@ priv fn dev_checked_closure(prog: blood.query.ClosedBundle, move check: DevClosu
         blood.link.RtMissing { names, .. } => return DevClosure { decline: "missing runtime: ${std.text.join(names, ", ")}" }
         blood.Unsupported { rule, .. } => return DevClosure { decline: "link rule $rule" }
     }
-    units = []
-    consts = []
-    rt = []
-    let blood.link.LinkedBir { wire, frames, .. } = move linked
-    let m = move wire.module
-    if frames.len() != prog.units.len() || m.functions.len() != prog.units.len() { fail EmitFault.BodyGap { item: "dev", reason: "incomplete function frames" } }
-    let targets = Set.new<u32>()
-    for row in m.functions {
-        for block in row.function.blocks {
-            for inst in block.insts {
-                match inst.op {
-                    .CCall { sig, .. } => for callback in sig.callbacks {
-                        if callback.target is .Some(code) { targets.insert(code); () }
-                    }
-                    _ => ()
-                }
-            }
-        }
-    }
+    let _ = check_ok
+    if decline != "" { return DevClosure { decline } }
+
     let const_by_hash = Map.with_capacity<blood.Hash, blood.link.UnitId>(prog.consts.len())
     for c in prog.consts { const_by_hash.insert(c.baked.def, c.id) }
-    // link_bir_named moves the entry to slot zero and preserves all other
-    // rows in order. Ownership and the relocation frame must agree per row.
     let vbuf: Vec<u8> = []
-    let i: u64 = 0u64
-    for row in move m.functions {
-        let f = move row.function
-        let index = if i == 0 { first } else if i <= first { i - 1 } else { i }
+    for (index, fdef) in pending_verify {
         let unit = prog.units[index]
-        if frames[i].len() == 0 || f.counted is .None {
-            let label = check.owner.get(unit.id) ?? ""
-            fail EmitFault.BodyGap { item: label, reason: "missing solved function frame" }
+        if targets.contains(fdef) {
+            let _ = check.companion.insert(unit.id, "C callback target")
+        } else if unit.unit.id == unit.content {
+            let refs = emit_unit_refs_with(unit.unit, prog, const_by_hash)
+            let _ = check.verified.insert(unit.content, dev_verified_unit_digest_into(unit.id, unit.content, unit.unit.unit, unit.unit.refs, refs, mut vbuf))
         }
-        if i == 0 && abi is .Program && f.params.len() == 0u64 && f.fails is .None && f.return_type.to_u64() < m.types.len() {
-            match m.types[f.return_type.to_u64()] {
-                .Unit => {
-                    check.simple_main = true
-                    check.simple_main_ret_u8 = false
-                }
-                .Scalar { scalar: .U8 } => {
-                    check.simple_main = true
-                    check.simple_main_ret_u8 = true
-                }
-                _ => ()
-            }
-        }
-        let in_opt = check.optimized.contains(unit.id)
-        let std_signal_safe = f.signal_safe && (in_opt || check.std_missed.contains(unit.id))
-        let gap = if std_signal_safe { dev_op_route_gap(f) } else { dev_route_gap(f) }
-        if gap is .Some(why) {
-            let label = check.owner.get(unit.id) ?? ""
-            return DevClosure { decline: "$why: $label" }
-        }
-        if !in_opt {
-            if std_signal_safe {
-                let _ = check.companion.insert(unit.id, DEV_SIGNAL_SAFE_GAP.clone())
-            } else if targets.contains(f.def) {
-                let _ = check.companion.insert(unit.id, "C callback target")
-            } else if unit.unit.id == unit.content {
-                let refs = emit_unit_refs_with(unit.unit, prog, const_by_hash)
-                let _ = check.verified.insert(unit.content, dev_verified_unit_digest_into(unit.id, unit.content, unit.unit.unit, unit.unit.refs, refs, mut vbuf))
-            }
-        }
-        i += 1u64
     }
     if check.simple_main {
         let rc_cache = Map.new<blood.link.UnitId, ResolvedCallee>()
         let rc = emit_resolve_callee_with(prog, first, const_by_hash, mut rc_cache)?
         check.simple_main_no_site = !rc.abi.caller_site && rc.abi.params.len() == 0u64 && rc.failure is .None
+    }
+    provide { std.os.Libc } {
+        if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     }
     check
 }

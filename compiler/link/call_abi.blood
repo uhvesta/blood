@@ -14,11 +14,20 @@ pub fn call_abi_miss(m: compiler.BirModule) -> Option<CallMiss> {
     if m.functions.len() == 0 { return Option<CallMiss>.None }
     let memo = compiler.abi_memo(m)
     for fi in 0..m.functions.len() {
-        for bi in 0..m.functions[fi].function.blocks.len() {
-            for ii in 0..m.functions[fi].function.blocks[bi].insts.len() {
-                if m.functions[fi].function.blocks[bi].insts[ii].op is compiler.BirOp.Call { callee, args, dst } && !call_signature_matches(m, mut memo, m.functions[fi].function, callee, args, dst) {
-                    return Option.Some(CallMiss { function: fi, block: bi, inst: ii })
-                }
+        if call_abi_miss_for_fn(m, mut memo, fi, m.functions[fi].function) is Option.Some(miss) {
+            return Option.Some(miss)
+        }
+    }
+    Option<CallMiss>.None
+}
+
+/// Check every direct call in a single function `f` (at module row `fi`) against callee headers in
+/// `m.functions` using a shared `memo`.
+pub fn call_abi_miss_for_fn(m: compiler.BirModule, mut memo: compiler.AbiMemo, fi: u64, f: compiler.BirFunction) -> Option<CallMiss> {
+    for bi in 0..f.blocks.len() {
+        for ii in 0..f.blocks[bi].insts.len() {
+            if f.blocks[bi].insts[ii].op is compiler.BirOp.Call { callee, args, dst } && !call_signature_matches(m, mut memo, f, callee, args, dst) {
+                return Option.Some(CallMiss { function: fi, block: bi, inst: ii })
             }
         }
     }
@@ -167,7 +176,12 @@ priv fn by_place_view_matches(m: compiler.BirModule, src: u32, have: u64, dst: u
 /// Name the two endpoints and the first incompatible operand. The linked
 /// type rows are meaningful even if a generated function has no source name.
 priv fn call_miss_detail(m: compiler.BirModule, miss: CallMiss) -> str {
-    let f = m.functions[miss.function].function
+    call_miss_detail_fn(m, m.functions[miss.function].function, miss)
+}
+
+/// Same as [[call_miss_detail]], taking the caller body `f` directly when `m.functions` holds
+/// header-only stubs.
+pub fn call_miss_detail_fn(m: compiler.BirModule, f: compiler.BirFunction, miss: CallMiss) -> str {
     let .Call { callee, args, dst } = f.blocks[miss.block].insts[miss.inst].op else { return "" }
     let msg = " (${link_row_name(m, f.def)} -> ${link_row_name(m, callee)})"
     let memo = compiler.abi_memo(m)

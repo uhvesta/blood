@@ -1,0 +1,616 @@
+/// Streaming, zero-clone BIR link checker (`LinkCheckSession`) for `dev_checked_closure`.
+///
+/// Runs the exact same validation, table completion, runtime attachment, coverage, BIR/ownership
+/// proof verification, call-ABI checking, layout checking, and entry checking as
+/// `link_bir_named(..., .AllowWithProof, .Refuse, .Require, extra_nominals)`, without cloning
+/// `LinkUnit` / `blood.Baked` arrays and without retaining all decoded `BirFunction` bodies or
+/// wire frames in memory simultaneously.
+namespace blood.link;
+
+/// Strip heavy body fields (`counted`, `slots`, `reg_types`, `blocks`) from a relocated
+/// `BirFunction`, keeping every signature and metadata field needed by `complete_results`,
+/// `VerifiedModule`, and `call_abi_miss_for_fn`.
+priv fn fn_header_stub(move f: compiler.BirFunction) -> compiler.BirFunction {
+    f.counted = Option<compiler.FnOwnership>.None
+    f.slots = []
+    f.reg_types = []
+    f.blocks = []
+    move f
+}
+
+/// Streaming link-check session: Pass 1 ingests unit headers, types, hashes, and constants by
+/// borrow; `finish_tables` completes value/nominal/runtime/ref/name tables and checks coverage,
+/// layouts, and entry; Pass 2 decodes, rewrites (`rt_args`), verifies (`VerifiedModule`), and
+/// call-ABI checks one unit at a time, returning each `BirFunction` to the caller to inspect and
+/// drop immediately.
+pub struct LinkCheckSession {
+    priv llvm_target: compiler.LlvmTarget
+    priv abi: compiler.EntryAbi
+    priv entry_id: blood.Hash
+    priv n_units: u64
+    pub m: compiler.BirModule
+    priv hashes: HashTable
+    priv def_rows: Map<blood.Hash, u32>
+    priv env_work: blood.Sigs
+    priv probe: Vec<compiler.BirRef>
+    priv entry_fn: Option<compiler.BirFunction>
+    priv quote_defs: Vec<u32>
+    priv op_bits: u64
+    priv any_ccall: bool
+    priv cond_bits: u64
+    priv cond_all_known: bool
+    priv unit_ids: Vec<blood.Hash>
+    priv seen_unit_ids: Set<blood.Hash>
+    priv unit_syms: Vec<Option<compiler.SymbolName>>
+    priv unit_type_maps: Vec<u32>
+    priv unit_type_offsets: Vec<u64>
+    priv keys: Vec<CanonInstKey>
+    priv cb_noms: Vec<NominalLayout>
+    priv const_seen: Set<u32>
+    priv const_pending: Vec<ConstPending>
+    priv const_defs: Vec<blood.Hash>
+    priv const_syms: Vec<Option<compiler.SymbolName>>
+    priv const_pool: ConstPool
+    priv rt_bound: Set<str>
+    priv rt_utf8_needed: bool
+    priv clock_def: Option<u32>
+    priv arg_def: Option<u32>
+}
+
+/// Resolve the non-library entry unit's signature and needs, matching `resolve_link_entry`.
+priv fn resolve_stream_entry(entry_unit: LinkUnit, all: blood.Sigs, def_rows: Map<blood.Hash, u32>) -> blood.Hash fails { blood.Unsupported, compiler.BodyGap } {
+    let e = entry_unit.id
+    let row = find_hash(def_rows, e, LinkStop.UnknownDef)?
+    if row >= all.sig_count() { fail link_stop(LinkStop.BadIndex) }
+    let entry_sig = all.sig_view(row)
+    if entry_sig.generics.len() != 0 { fail link_stop(LinkStop.GenericInConcrete) }
+    match entry_sig.node {
+        blood.SigNode.Fn { needs, intrinsic } => {
+            if intrinsic is Option.Some { fail link_stop(LinkStop.BadEntrySig) }
+            let wired = match entry_unit.origin {
+                LinkOrigin.Instance { key } => {
+                    if row >= all.lineages.len() { fail link_stop(LinkStop.BadIndex) }
+                    if key.def != all.lineages[row] || key.op is Option.Some || key.args.len() != 0u64 || key.bounds.len() == 0u64 {
+                        false
+                    } else {
+                        let bounds_ok = for b in key.bounds {
+                            if b.len() != 1u64 || b[0].to_u64() >= key.impls.len() { break false }
+                        } else { true }
+                        bounds_ok && key.bounds.len() == blood_only(all, row, needs)?.len()
+                    }
+                }
+                _ => false
+            }
+            for p in needs {
+                if !wired || !all.sig_view(path_from(all, row, p)?).takes_evidence() {
+                    entry_need_host(all, row, p)?
+                }
+            }
+        }
+        blood.SigNode.Test { params } => if params.len() != 0 { fail link_stop(LinkStop.BadEntrySig) }
+        blood.SigNode.Struct | blood.SigNode.Enum | blood.SigNode.Const | blood.SigNode.Service
+        | blood.SigNode.Layer | blood.SigNode.Trait | blood.SigNode.Impl | blood.SigNode.Refined
+        | blood.SigNode.Bundle => fail link_stop(LinkStop.BadEntrySig)
+    }
+    e
+}
+
+/// Begin a streaming link-check session for a non-library program/test closure.
+pub fn LinkCheckSession.begin(
+    n_units: u64,
+    n_consts: u64,
+    entry_unit: LinkUnit,
+    all: blood.Sigs,
+    target: str,
+    abi: compiler.EntryAbi,
+    extra_nominals: Vec<CanonInstKey>,
+) -> LinkCheckSession fails { blood.Unsupported, compiler.BodyGap } {
+    let .Some(llvm_target) = compiler.target_from_triple(target) else { fail link_stop(LinkStop.BadTarget) }
+    let def_rows = hash_rows(all.defs)
+    let entry_id = resolve_stream_entry(entry_unit, all, def_rows)?
+    let m = compiler.empty_module()
+    m.functions.reserve(n_units)
+    let est_hashes = n_units * 2 + n_consts
+    let hashes = if est_hashes == 0 {
+        hash_table([])
+    } else {
+        HashTable { hashes: Vec.with_capacity(est_hashes), index: Map.with_capacity<blood.Hash, u32>(est_hashes) }
+    }
+    let keys = Vec.with_capacity<CanonInstKey>(extra_nominals.len())
+    keys.append_cloned(extra_nominals)
+    let unit_type_offsets = Vec.with_capacity<u64>(n_units + 1)
+    unit_type_offsets.push(0u64)
+    LinkCheckSession {
+        llvm_target,
+        abi,
+        entry_id,
+        n_units,
+        m,
+        hashes,
+        def_rows,
+        env_work: all.clone(),
+        probe: Vec.new(),
+        entry_fn: Option<compiler.BirFunction>.None,
+        quote_defs: [],
+        op_bits: 0u64,
+        any_ccall: false,
+        cond_bits: 0u64,
+        cond_all_known: true,
+        unit_ids: Vec.with_capacity(n_units),
+        seen_unit_ids: Set.with_capacity(n_units),
+        unit_syms: Vec.with_capacity(n_units),
+        unit_type_maps: Vec.with_capacity(n_units * 8),
+        unit_type_offsets,
+        keys,
+        cb_noms: [],
+        const_seen: Set.with_capacity(n_consts),
+        const_pending: Vec.with_capacity(n_consts),
+        const_defs: Vec.with_capacity(n_consts),
+        const_syms: Vec.with_capacity(n_consts),
+        const_pool: ConstPool {},
+        rt_bound: Set.new(),
+        rt_utf8_needed: false,
+        clock_def: Option<u32>.None,
+        arg_def: Option<u32>.None,
+    }
+}
+
+/// Pass 1: ingest one unit in link order (entry at `pos == 0`, then remaining units in order).
+/// Borrows `lu` with zero cloning of `LinkUnit`; keeps only its header stub, type map, and
+/// lightweight metadata, dropping the decoded body immediately (except `pos == 0` for `check_entry`).
+pub fn LinkCheckSession.place_unit_header(mut sess: LinkCheckSession, pos: u64, lu: LinkUnit) fails { blood.Unsupported, compiler.BodyGap } {
+    if !sess.seen_unit_ids.insert(lu.id) { fail link_stop(LinkStop.DuplicateDef) }
+    let u = lu.unit
+    let (f, types) = try {
+        let refs = intern_unit_refs(lu, mut sess.hashes)?
+        let def = intern_hash(mut sess.hashes, lu.id)
+        let types = intern_types(u.types, refs, mut sess.m.types, mut sess.hashes.type_index)?
+        let raw = read_unit_frame_with_probe(u, u.body, mut sess.probe)?
+        if !refs_place_def(refs, raw.def, def) { fail link_stop(LinkStop.BadFrame) }
+        let relocated = if is_identity(types) && refs_identity(refs) {
+            move raw
+        } else {
+            let r = Reloc.of([.Some(t) for t in types], move refs, def)
+            relocate(raw, r)?
+        }
+        (move relocated, move types)
+    } catch {
+        blood.Unsupported { feature, .. } => fail compiler.BodyGap { reason: link_frame_reason(blood.feature_name(feature), lu.id) }
+        std.Malformed { at } => fail compiler.BodyGap { reason: link_frame_reason("malformed at byte $at", lu.id) }
+    }
+
+    for bi in 0..f.blocks.len() {
+        for ii in 0..f.blocks[bi].insts.len() {
+            let op = f.blocks[bi].insts[ii].op
+            if op is compiler.BirOp.QuoteDef { ref_id } {
+                sess.quote_defs.push(ref_id)
+            }
+            sess.op_bits = sess.op_bits | rt_op_bits(op)
+            if op is compiler.BirOp.CCall { .. } {
+                sess.any_ccall = true
+            }
+        }
+    }
+    if f.uses_arena { sess.m.uses_arena = true }
+
+    match lu.cond_rt_bits {
+        .Some(cb) => { sess.cond_bits = sess.cond_bits | cb }
+        .None => { sess.cond_all_known = false }
+    }
+    sess.unit_ids.push(lu.id)
+    sess.unit_syms.push(lu.symbol.clone())
+    sess.unit_type_maps.append_copy(types.view_of())
+    sess.unit_type_offsets.push(sess.unit_type_maps.len())
+    if lu.nominals.len() > 0 { sess.keys.append_cloned(lu.nominals) }
+    if unit_has_callback_result(u) {
+        for nom in unit_callback_results(u, lu.refs)? {
+            sess.cb_noms.push(move nom)
+        }
+    }
+
+    if pos == 0u64 {
+        sess.entry_fn = Option.Some(f.clone())
+    }
+    let fdef = f.def
+    let stub = fn_header_stub(move f)
+    sess.m.functions.push(compiler.BirFunctionEntry { def: fdef, function: move stub })
+}
+
+/// Pass 1b: register one baked constant declaration by borrow (zero clone of `blood.Baked`).
+pub fn LinkCheckSession.add_const_pending(mut sess: LinkCheckSession, source: u64, c: blood.Baked) fails { blood.Unsupported } {
+    let (row, sig_ty) = const_sig_row(c.def, sess.env_work, sess.def_rows)?
+    let def = intern_hash(mut sess.hashes, c.def)
+    if !sess.const_seen.insert(def) { fail link_stop(LinkStop.DuplicateDef) }
+    nominal_field_keys(c.ty.types, c.ty.root, row, sess.env_work, mut sess.keys, 0)?
+    let ty = module_type(c.ty.types, c.ty.root, row, sess.env_work, mut sess.m, mut sess.hashes)?
+    let sig = sess.env_work.sig_view(row)
+    if ty != module_type(sig.types, sig_ty, row, sess.env_work, mut sess.m, mut sess.hashes)? {
+        fail link_stop(LinkStop.ConstTypeMismatch)
+    }
+    sess.const_pending.push(ConstPending { source, row, def, ty })
+    sess.const_defs.push(c.def)
+    sess.const_syms.push(c.symbol.clone())
+}
+
+/// Number of pending constants registered via `add_const_pending`.
+pub fn LinkCheckSession.pending_const_count(sess: LinkCheckSession) -> u64 {
+    sess.const_pending.len()
+}
+
+/// Source index of pending constant `i`.
+pub fn LinkCheckSession.pending_const_source(sess: LinkCheckSession, i: u64) -> u64 {
+    sess.const_pending[i].source
+}
+
+/// Pass 1c: complete result enums, callback-result enums, and nominal layouts before baking
+/// constant values.
+pub fn LinkCheckSession.complete_nominals(mut sess: LinkCheckSession, linear: LinearPolicy) fails { blood.Unsupported } {
+    // complete_results using unit_ids and header stubs in sess.m.functions
+    let functions = Vec.filled(sess.hashes.hashes.len(), Option<u64>.None)
+    for i in 0..sess.m.functions.len() {
+        let owner = sess.m.functions[i].def.to_u64()
+        if owner >= functions.len() || functions[owner] is Option.Some { fail link_stop(LinkStop.BadResult) }
+        functions[owner] = Option<u64>.Some(i)
+    }
+    let declared = Set.new<u32>()
+    for e in sess.m.enums { declared.insert(e.def); () }
+    for uid in sess.unit_ids {
+        let owner = find_hash(sess.hashes.index, uid, LinkStop.BadResult)?
+        if owner >= functions.len() { fail link_stop(LinkStop.BadResult) }
+        let row = functions[owner] ?? fail link_stop(LinkStop.MissingResultFn)
+        let f = sess.m.functions[row].function
+        let .Some(decl) = f.fails else { continue }
+        let expected = intern_hash(mut sess.hashes, result_hash(uid))
+        if decl.def != expected || decl.variants.len() < 2 || decl.group.len() != 0 { fail link_stop(LinkStop.BadResult) }
+        for v in decl.variants { if v.fields.len() != 1 || v.fields[0].ty.to_u64() >= sess.m.types.len() { fail link_stop(LinkStop.BadResult) } }
+        if f.return_type.to_u64() >= sess.m.types.len() || !(sess.m.types[f.return_type.to_u64()] is compiler.BirTypeNode.Enum { def } && def == decl.def) { fail link_stop(LinkStop.BadResult) }
+        if !declared.insert(expected) { fail link_stop(LinkStop.BadResult) }
+        sess.m.enums.push(decl.clone())
+    }
+
+    // complete_callback_results using collected cb_noms
+    if sess.cb_noms.len() > 0 {
+        let fn_defs = Set.new<u32>()
+        for fe in sess.m.functions { let _ = fn_defs.insert(fe.def) }
+        let struct_defs = Set.new<u32>()
+        for s in sess.m.structs { let _ = struct_defs.insert(s.def) }
+        let existing_enums = Set.new<u32>()
+        for e in sess.m.enums { let _ = existing_enums.insert(e.def) }
+        let cb_seen = Map.new<u32, NominalLayout>()
+        for nom in sess.cb_noms {
+            let h = layout_id_hash(nominal_layout_id(nom))
+            let def = sess.hashes.index.lookup(h) ?? fail link_stop(LinkStop.BadResult)
+            if fn_defs.contains(def) || struct_defs.contains(def) || existing_enums.contains(def) {
+                fail link_stop(LinkStop.BadResult)
+            }
+            if cb_seen.get_view(def) is Option.Some(prev) {
+                if !nominal_layout_same(prev, nom) { fail link_stop(LinkStop.BadResult) }
+                continue
+            }
+            let dm: Vec<Option<u32>> = []
+            for d in nominal_layout_defs(nom) {
+                let did = sess.hashes.index.lookup(layout_id_hash(d)) ?? fail link_stop(LinkStop.BadResult)
+                if fn_defs.contains(did) { fail link_stop(LinkStop.BadResult) }
+                dm.push(Option.Some(did))
+            }
+            nominal_push_into_module(nom, def, dm, mut sess.m, mut sess.hashes.type_index)?
+            cb_seen.insert(def, nom.clone())
+        }
+        sess.cb_noms = []
+    }
+
+    let keys = std.mem.take(mut sess.keys)
+    complete_nominals_with(mut sess.env_work, mut sess.def_rows, keys, linear, mut sess.m, mut sess.hashes)?
+}
+
+/// Pass 1d: materialize one baked constant value by borrow.
+pub fn LinkCheckSession.add_const_value(mut sess: LinkCheckSession, pending_idx: u64, c: blood.Baked) fails { blood.Unsupported } {
+    let p = sess.const_pending[pending_idx]
+    let input = const_input_indexed(c, p.row, sess.env_work, sess.hashes.index)?
+    let memo = Map.new<u64, ConstMemoEntry>()
+    let root = const_value(input, c.root, p.ty, sess.m, mut memo, mut sess.const_pool)?
+    sess.m.consts.push(compiler.BirConstDef {
+        def: p.def, ty: p.ty, init_fn: const_frame(p.def, p.ty),
+        value: Option.Some(root),
+        baked: Option.Some(compiler.BirConstValue.Value { value: root }),
+        blob: Option.None,
+    })
+    sess.m.const_order.push(p.def)
+}
+
+/// Pass 1e: finalize baked constants, runtime bindings, coverage, refs/names, layouts, and entry.
+/// After this returns, `sess.m` is frozen and ready for Pass 2 streaming verification.
+pub fn LinkCheckSession.finish_tables(
+    mut sess: LinkCheckSession,
+    runtime: Vec<RtBinding>,
+    all: blood.Sigs,
+) fails { blood.Unsupported, compiler.BodyGap, RtMissing } {
+    sess.m.baked = std.mem.take(mut sess.const_pool.nodes)
+    sess.const_pending = []
+    sess.const_seen = Set.new()
+
+    // Attach runtime bindings (exact semantics of rt_attach_named under RuntimePolicy.Require + UnitFaults.Refuse).
+    if sess.m.runtime.len() != 0 { fail link_stop(LinkStop.DuplicateDef) }
+    let bound = Set.with_capacity<str>(runtime.len())
+    let placed_fns = Set.with_capacity<u32>(if runtime.len() > 0 { sess.m.functions.len() } else { 0 })
+    if runtime.len() > 0 { for fi in 0..sess.m.functions.len() { placed_fns.insert(sess.m.functions[fi].def); () } }
+    for r in runtime {
+        if !rt_known_helper(r.name) && !rt_is_prop_helper(r.name) {
+            fail link_stop(LinkStop.BadRuntime)
+        }
+        if !bound.insert(r.name.clone()) { fail link_stop(LinkStop.DuplicateDef) }
+        let id = find_hash(sess.hashes.index, r.id, LinkStop.UnknownDef)?.to_u32()
+        if !placed_fns.contains(id) { fail link_stop(LinkStop.BadRuntime) }
+        sess.m.runtime.push(compiler.BirName { name: r.name.clone(), def: id })
+    }
+    let known_cond: Option<u64> = if sess.cond_all_known { Option.Some(sess.cond_bits) } else { Option<u64>.None }
+    let active = rt_unmet_active_mask(bound)
+    if active != 0 {
+        let cond_mask = rt_conditional_mask()
+        let found: u64 = 0
+        if known_cond is .Some(cb) {
+            found = cb & cond_mask
+        }
+        let type_mask = rt_type_mask()
+        let buf_flush = rt_buf_flush_bits()
+        let type_want = active & type_mask
+        if type_want != 0 {
+            let box_alloc = rt_need_bit(RtNeed.BoxAlloc)
+            if (type_want & box_alloc) != 0 {
+                for s in sess.m.structs {
+                    if compiler.is_std_box_struct(s.fields, s.field_ranges, sess.m.types) { found = found | box_alloc; break }
+                }
+            }
+            for t in sess.m.types {
+                found = found | rt_linked_type_bits(t)
+                if (found & buf_flush) != buf_flush && t is compiler.BirTypeNode.Enum { def } && enum_cells(sess.m, def) {
+                    found = found | buf_flush
+                }
+                if (found & type_want) == type_want { break }
+            }
+        }
+        let op_want = (active & ~type_mask) & (if known_cond is .Some(_) { ~cond_mask } else { ~0u64 })
+        if op_want != 0 {
+            found = found | (sess.op_bits & op_want)
+            let utf8_bit = rt_need_bit(RtNeed.Utf8)
+            if (op_want & utf8_bit) != 0 && (found & utf8_bit) == 0 && sess.any_ccall {
+                sess.rt_utf8_needed = true
+            }
+        }
+        if found != 0 {
+            let missing = rt_missing_for_bits(bound, found)
+            if missing.len() != 0 { fail RtMissing { names: missing, gap: link_stop(LinkStop.MissingRuntime) } }
+        }
+    }
+    sess.rt_bound = bound
+    sess.clock_def = rt_binding_def(sess.m, RT_CLOCK)
+    sess.arg_def = rt_binding_def(sess.m, RT_MARKERS[0].helper)
+
+    // Entry + coverage check (matching check_link_coverage).
+    sess.m.entry = intern_hash(mut sess.hashes, sess.entry_id)
+    let covered: Vec<bool> = Vec.filled(sess.hashes.hashes.len(), false)
+    for fi in 0..sess.m.functions.len() { covered[sess.m.functions[fi].def.to_u64()] = true }
+    for s in sess.m.structs { covered[s.def.to_u64()] = true }
+    for e in sess.m.enums { covered[e.def.to_u64()] = true }
+    for c in sess.m.consts { covered[c.def.to_u64()] = true }
+    let any_uncovered: bool = for i in 0..covered.len() { if !covered[i] { break true } } else { false }
+    if any_uncovered {
+        for ref_id in sess.quote_defs {
+            if ref_id.to_u64() >= covered.len() { fail link_stop(LinkStop.BadIndex) }
+            covered[ref_id.to_u64()] = true
+        }
+        for i in 0..sess.hashes.hashes.len() {
+            if !covered[i] {
+                let h = sess.hashes.hashes[i]
+                fail compiler.BodyGap { reason: "link_uncovered (rule 119): #${h.a} is referenced but placed nowhere" }
+            }
+        }
+    }
+    sess.quote_defs = []
+
+    // Populate m.refs and m.names (matching populate_link_refs_and_names for non-library modules).
+    let out: Vec<Option<compiler.BirRef>> = Vec.filled(sess.hashes.hashes.len(), Option<compiler.BirRef>.None)
+    let unit_sh: Vec<Option<compiler.SymbolHash>> = Vec.filled(sess.unit_ids.len(), Option<compiler.SymbolHash>.None)
+    for i in 0..sess.unit_ids.len() {
+        if sess.hashes.index.lookup(sess.unit_ids[i]) is .Some(row) {
+            let r = unit_bir_ref(sess.unit_syms[i], row)
+            if r is compiler.BirRef.Callee { sym } && sess.unit_syms[i] is Option.Some { unit_sh[i] = Option.Some { value: sym } }
+            out[row.to_u64()] = Option.Some(r)
+        }
+    }
+    let const_sh: Vec<Option<compiler.SymbolHash>> = Vec.filled(sess.const_defs.len(), Option<compiler.SymbolHash>.None)
+    for i in 0..sess.const_defs.len() {
+        if sess.hashes.index.lookup(sess.const_defs[i]) is .Some(row) {
+            let r = symbol_bir_ref(sess.const_syms[i], "link.const", row)
+            if r is compiler.BirRef.Callee { sym } && sess.const_syms[i] is Option.Some { const_sh[i] = Option.Some { value: sym } }
+            out[row.to_u64()] = Option.Some(r)
+        }
+    }
+    for (row, r) in nominal_layout_refs(sess.m, out.len())? { out[row.to_u64()] = Option.Some(r) }
+    let qk = sess.hashes.quotes.keys_view()
+    let qv = sess.hashes.quotes.values_view()
+    for i in 0..qk.len { out[qv[i].to_u64()] = Option.Some(quote_bir_ref(qk[i])?) }
+    let final_refs: Vec<compiler.BirRef> = Vec.with_capacity(out.len())
+    for i in 0..out.len() {
+        final_refs.push(out[i] ?? fail compiler.BodyGap { reason: "link_uncovered (rule 119): #${sess.hashes.hashes[i].a} is referenced but placed nowhere" })
+    }
+    sess.m.refs = final_refs
+
+    let est_syms = sess.unit_ids.len() + sess.const_defs.len()
+    let seen_syms: Map<compiler.SymbolHash, blood.Hash> = Map.with_capacity(est_syms)
+    let seen_names: Map<SymPrefix128, blood.Hash> = Map.with_capacity(est_syms)
+    sess.m.names.reserve(est_syms)
+    for i in 0..sess.unit_ids.len() {
+        let .Some(sym) = sess.unit_syms[i] else { continue }
+        let uid = sess.unit_ids[i]
+        record_link_symbol(mut seen_syms, mut seen_names, unit_sh[i], sym, uid)?
+        let .Some(def) = sess.hashes.index.lookup(uid) else { continue }
+        let wire = compiler.symbol_wire_name(sym)
+        if host_plain_name(sym, wire) is .Some(plain) { sess.m.names.push(compiler.BirName { def, name: plain }) }
+        sess.m.names.push(compiler.BirName { def, name: wire })
+    }
+    for ci in 0..sess.const_defs.len() {
+        let .Some(sym) = sess.const_syms[ci] else { continue }
+        let cdef = sess.const_defs[ci]
+        record_link_symbol(mut seen_syms, mut seen_names, const_sh[ci], sym, cdef)?
+        let .Some(def) = sess.hashes.index.lookup(cdef) else { continue }
+        sess.m.names.push(compiler.BirName { def, name: compiler.symbol_wire_name(sym) })
+    }
+    if sess.abi is compiler.EntryAbi.Report && all.names.len() > 0 {
+        for s in sess.m.structs {
+            let di = s.def.to_u64()
+            if di < sess.hashes.hashes.len() {
+                if sess.def_rows.lookup(sess.hashes.hashes[di]) is .Some(row) && dispatch_tape_is_canonical(all, row) {
+                    sess.m.names.push(compiler.BirName { def: s.def, name: compiler.STD_TAPE_NAME })
+                }
+            }
+        }
+    }
+
+    // Free Pass-1 scratch tables no longer needed in Pass 2.
+    sess.unit_ids = []
+    sess.seen_unit_ids = Set.new()
+    sess.unit_syms = []
+    sess.const_defs = []
+    sess.const_syms = []
+    sess.def_rows = Map.new()
+    sess.env_work = blood.Sigs {}
+    sess.probe = []
+
+    // Layout and entry checks (matching link_bir_named).
+    compiler.check_module_layouts(sess.m, compiler.target_ptr_width(sess.llvm_target), .AllChecked)?
+    let .Some(efn) = std.mem.take(mut sess.entry_fn) else {
+        fail compiler.BodyGap { reason: "missing entry function" }
+    }
+    compiler.check_entry(sess.m, efn, sess.abi)?
+}
+
+/// Read-only ref lookup against `hashes` (already populated in Pass 1).
+priv fn lookup_unit_refs(lu: LinkUnit, hashes: HashTable) -> Vec<Option<u32>> fails { blood.Unsupported } {
+    let u = lu.unit
+    let n_refs = lu.refs.len()
+    if n_refs != u.refs.len() { fail link_stop(LinkStop.BadFrame) }
+    let refs: Vec<Option<u32>> = Vec.with_capacity(n_refs)
+    for k in 0..n_refs {
+        refs.push(match lu.refs[k] {
+            .Some(value) => {
+                let id = if u.refs[k] is blood.UnitRef.QuoteDef {
+                    hashes.quotes.lookup(value) ?? fail link_stop(LinkStop.BadFrame)
+                } else {
+                    hashes.index.lookup(value) ?? fail link_stop(LinkStop.BadFrame)
+                }
+                Option.Some(id)
+            }
+            .None => Option<u32>.None
+        })
+    }
+    refs
+}
+
+/// Pass 2: decode, relocate, apply `rt_args`, check `@export` uniqueness, check deferred UTF-8
+/// runtime need, verify BIR + ownership proofs via `vm`, and check call ABIs for unit at `pos`.
+/// Returns the verified `BirFunction` so the caller can inspect it and drop it immediately.
+pub fn LinkCheckSession.check_one_unit(
+    sess: LinkCheckSession,
+    pos: u64,
+    lu: LinkUnit,
+    mut vm: blood.prove.VerifiedModule,
+    mut abi_memo: compiler.AbiMemo,
+    mut probe: Vec<compiler.BirRef>,
+    mut seen_exports: Map<str, u32>,
+    mut rt_utf8_found: bool,
+    mut uses_process: bool,
+) -> compiler.BirFunction fails { blood.Unsupported, std.Malformed, compiler.InvalidBir, compiler.BodyGap } {
+    let u = lu.unit
+    let refs = lookup_unit_refs(lu, sess.hashes)?
+    let def = sess.hashes.index.lookup(lu.id) ?? fail link_stop(LinkStop.BadFrame)
+    let t_start = sess.unit_type_offsets[pos]
+    let t_end = sess.unit_type_offsets[pos + 1]
+    let types: Vec<u32> = Vec.with_capacity(t_end - t_start)
+    for ti in t_start..t_end { types.push(sess.unit_type_maps[ti]) }
+
+    let raw = read_unit_frame_with_probe(u, u.body, mut probe)?
+    if !refs_place_def(refs, raw.def, def) { fail link_stop(LinkStop.BadFrame) }
+    let f = if is_identity(types) && refs_identity(refs) {
+        move raw
+    } else {
+        let r = Reloc.of([.Some(t) for t in types], move refs, def)
+        relocate(raw, r)?
+    }
+
+    // Per-function rt_args rewrite + process-state check.
+    let has_state_get = false
+    for bi in 0..f.blocks.len() {
+        for ii in 0..f.blocks[bi].insts.len() {
+            let call: Option<compiler.BirOp> = match f.blocks[bi].insts[ii].op {
+                compiler.BirOp.CCall { dst, errno, sig, args } => match rt_marker_of(sig) {
+                    .None => {
+                        if sess.rt_utf8_needed && !rt_utf8_found && rt_op_utf8_bits(sess.m, f, sig, args) != 0 {
+                            rt_utf8_found = true
+                        }
+                        Option.None
+                    }
+                    .Some(row) => {
+                        rt_validate_marker_call(errno, sig, args)?
+                        let rt_def = rt_binding_def(sess.m, row.helper) ?? fail link_stop(LinkStop.MissingRuntime)
+                        uses_process = true
+                        Option.Some(compiler.BirOp.Call { dst, callee: rt_def, args: args.clone() })
+                    }
+                }
+                compiler.BirOp.PerfCounter { dst, counter } if counter is compiler.PerfCounter.NowNs => {
+                    let rt_def = sess.clock_def ?? fail link_stop(LinkStop.MissingRuntime)
+                    Option.Some(compiler.BirOp.Call { dst, callee: rt_def, args: [] })
+                }
+                compiler.BirOp.Call { callee } => {
+                    if sess.arg_def is .Some(value) && value == callee { uses_process = true }
+                    Option.None
+                }
+                compiler.BirOp.RtStateGet => { has_state_get = true; Option.None }
+                _ => Option.None
+            }
+            if call is .Some(value) {
+                f.blocks[bi].insts[ii].op = value
+            }
+        }
+    }
+    if !uses_process && has_state_get && rt_module_state_get_reads_process(sess.m, f) {
+        uses_process = true
+    }
+
+    // Duplicate @export check.
+    if f.export_name is .Some(c_name) {
+        let before = seen_exports.len()
+        let _ = seen_exports.ensure_str(c_name, f.def)
+        if seen_exports.len() == before { fail compiler.BodyGap { reason: "duplicate @export symbol: $c_name" } }
+    }
+
+    // BIR + ownership proof verification (matching verify_and_stub_link_units with tolerant = false).
+    let fdef = f.def
+    try { vm.check_unit(f)? } catch {
+        blood.prove.BirFault { kind: blood.prove.VerifyKind.Structural { rule }, .. } => fail compiler.InvalidBir { rule }
+        blood.prove.BirFault { block, inst, kind: blood.prove.VerifyKind.Proof { site }, origin } => {
+            let at = match origin { .Some(value) => "expr $value (block $block inst $inst)", .None => "block $block inst $inst" }
+            fail compiler.BodyGap { reason: "unverified BIR proof (${proof_site_word(site)}) at $at of function row ${fdef} (${link_row_name(sess.m, fdef)})" }
+        }
+        blood.prove.BirFault { block, inst, kind: blood.prove.VerifyKind.Ownership { rule }, origin } => {
+            let at = match origin { .Some(value) => "expr $value (block $block inst $inst)", .None => "block $block inst $inst" }
+            fail compiler.BodyGap { reason: "unverified BIR proof (${own_rule_word(rule)}) at $at of function row ${fdef} (${link_row_name(sess.m, fdef)})" }
+        }
+    }
+
+    // Call-ABI check (matching check_link_call_abis with tolerant = false).
+    if call_abi_miss_for_fn(sess.m, mut abi_memo, pos, f) is .Some(value) {
+        let reason = "call at block ${value.block} inst ${value.inst} of function row ${value.function} passes arguments unlike its callee's parameters${call_miss_detail_fn(sess.m, f, value)}"
+        fail compiler.BodyGap { reason }
+    }
+
+    move f
+}
+
+/// Fail with `RtMissing` if Pass 2 discovered a deferred UTF-8 runtime helper requirement.
+pub fn LinkCheckSession.finish_utf8_check(sess: LinkCheckSession, rt_utf8_found: bool) fails { RtMissing } {
+    if sess.rt_utf8_needed && rt_utf8_found {
+        let missing = rt_missing_for_bits(sess.rt_bound, rt_need_bit(RtNeed.Utf8))
+        if missing.len() != 0 { fail RtMissing { names: missing, gap: link_stop(LinkStop.MissingRuntime) } }
+    }
+}

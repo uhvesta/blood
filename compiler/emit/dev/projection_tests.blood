@@ -363,20 +363,93 @@ test "dev_split_work_batches preserves forward input order across bounded batche
     assert owners == ["t.proj_0", "t.proj_1", "t.proj_2", "t.proj_3", "t.proj_4", "t.proj_5", "t.proj_6"]
 }
 
-test "dev_checked_closure moves linked module without cloning" {
+test "dev_checked_closure streams without cloning units, consts, or linked module" {
     let forbidden_clone = ["let", "m", "=", "linked", ".", "wire", ".", "module"]
-    let move_module = ["let", "m", "=", "move", "wire", ".", "module"]
+    let forbidden_unit_clone = ["u", ".", "unit", ".", "clone"]
+    let forbidden_const_clone = ["c", ".", "baked", ".", "clone"]
+    let stream_begin = ["LinkCheckSession", ".", "begin"]
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let path = "${emit_dev_repo_root()}/compiler/emit/dev/projection.blood"
         let text = std.sys.Fs.read_text(path)?
         let tokens = blood.parse_lex(text)?
         let view = tokens.view_of()
-        let saw_move_module = false
+        let saw_stream_begin = false
         for i in 0..view.len() {
             assert !tokens_match_texts(view, i, forbidden_clone)
-            if tokens_match_texts(view, i, move_module) { saw_move_module = true }
+            assert !tokens_match_texts(view, i, forbidden_unit_clone)
+            assert !tokens_match_texts(view, i, forbidden_const_clone)
+            if tokens_match_texts(view, i, stream_begin) { saw_stream_begin = true }
         }
-        assert saw_move_module
+        assert saw_stream_begin
+    }
+}
+
+test "dev_checked_closure streaming matches link_bir_named parity" {
+    provide { std.os.Libc, std.sys.Host } {
+        let root = blood.drive_core.scratch_work_dir("blood-dev-stream-parity")?
+        defer { std.os.remove_all(root) ?? () }
+        let store_dir = "$root/store"
+        let cuts = blood.store_v2.Cuts {}
+        blood.store_v2.initialize(store_dir, blood.query.IMAGE_WRITER, blood.query.IMAGE_BRANCH, mut cuts)?
+        let caps = blood.Cap.Ffi.bit() | blood.Cap.Unsafe.bit()
+        let std_pkg = blood.PkgMeta {
+            id: blood.PackageId.of_root("std"), trust: .Std, allow_ffi: true, is_root: false,
+            is_external: false, caps, test_caps: caps, root: "std", entry: "",
+        }
+        let app_pkg = blood.PkgMeta {
+            id: blood.PackageId.of_root("pkg/app"), trust: .Std, allow_ffi: true, is_root: true,
+            is_external: false, caps, test_caps: caps, root: "pkg/app", entry: "",
+        }
+        let names = Map.new<blood.PackageId, str>()
+        names.insert(std_pkg.id, "std")
+        names.insert(app_pkg.id, "app")
+        let std_src = "namespace std.rt\npub const MAGIC: u8 = 7u8\npub fn std.sys.magic() -> u8 { MAGIC }\n"
+        let app_src = "namespace app\nfn helper(x: u8) -> u8 { x }\nfn main() -> u8 { helper(std.sys.magic()) }\n"
+        let ok_prod = {
+            let owner = blood.store_v2.recover_tip(store_dir)?
+            dx_l1_ingest(mut owner, [std_pkg.clone(), app_pkg.clone()], names, [
+                ("std/rt/magic.blood", "std", std_src),
+                ("pkg/app/src/main.blood", "app", app_src),
+            ], "stream-parity")?
+            let ok_id = dx_l1_find_def(mut owner, "app", "main")? ?? fail NotFound {}
+            let pub_cuts = blood.store_v2.Cuts {}
+            owner.publish(mut pub_cuts)?
+            blood.query.member_product(ok_id, .Link)
+        }
+        let qc = "$root/qc"
+        std.sys.Fs.make_dir_all(qc)?
+        let req = dx_l1_req(ok_prod, std_pkg, .Some(app_pkg), qc, [], true)
+        req.scope = .Roots([ok_prod])
+        req.parameters.insert(blood.query.close_target_key(), blood_core.packed(blood.query.CloseTarget { triple: DX_TARGET, dev_image: true }))
+        let cs = blood.query.QuerySession.check(blood.store_v2.recover_tip(store_dir)?, req)?
+        defer { cs.close() }
+        assert cs.is_clean()
+        let prog = cs.closed(ok_prod)?
+
+        // Run streaming dev_checked_closure
+        let checked = dev_checked_closure(prog, dev_closure_labels_with(prog, .None)?)?
+        assert checked.decline == ""
+        assert checked.simple_main
+        assert checked.simple_main_ret_u8
+        assert checked.verified.len() >= 2
+
+        // Cross-check against full link_bir_named
+        let .Main { entry_unit, .. } = prog.entry else { assert false; return }
+        let units: Vec<blood.link.LinkUnit> = [u.unit.clone() for u in prog.units]
+        let consts: Vec<blood.Baked> = [c.baked.clone() for c in prog.consts]
+        let rt: Vec<blood.link.RtBinding> = [blood.link.RtBinding { name: r.name.clone(), id: prog.units[r.unit_index].content } for r in prog.runtime]
+        let linked = blood.link.link_bir_named(units, prog.sigs, consts, [], rt, prog.target, .Program, .Some(prog.units[entry_unit].unit.id), .AllowWithProof, .Refuse, .Require, prog.nominal_keys)?
+        assert linked.wire.module.functions.len() == prog.units.len()
+        let const_by_hash = Map.with_capacity<blood.Hash, blood.link.UnitId>(prog.consts.len())
+        for c in prog.consts { const_by_hash.insert(c.baked.def, c.id) }
+        let vbuf: Vec<u8> = []
+        for u in prog.units {
+            if !checked.optimized.contains(u.id) && !checked.companion.contains(u.id) && u.unit.id == u.content {
+                let refs = emit_unit_refs_with(u.unit, prog, const_by_hash)
+                let want = dev_verified_unit_digest_into(u.id, u.content, u.unit.unit, u.unit.refs, refs, mut vbuf)
+                assert checked.verified.lookup(u.content) == .Some(want)
+            }
+        }
     }
 }
 
