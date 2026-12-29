@@ -2770,16 +2770,17 @@ fn verify_ordinals(dir: str, image: Image, len: u32, digest: blood_core.ContentD
     if ix.prefix != len || ix.digest != digest { fail CacheFault.Stale }
 }
 
-/// Whether a cold install renumbers its ordinals canonically (`canonical_install`): an unseeded
-/// cold reconcile wave, selection or not, except a library proof, which keeps its pinned member
-/// prefix on the barrier loop and calls `canonicalize_cache` directly before building proof hints,
-/// and a foreign borrow, whose ordinals continue a borrowed base. A seeded wave (a mounted
-/// `std.proof` sysroot, `cache.seed`) stays on the deterministic barrier loop and keeps the numbers
-/// it settled, so nothing is renumbered behind its seeded image. Only a wave this admits may settle
-/// in completion order (`run_frontier_dag`), so every DAG wave that installs a seal is
-/// canonicalized; a full-workspace cold load is unseeded and runs on the DAG.
+/// Whether a cold install renumbers its ordinals canonically (`canonical_install`): a cold
+/// reconcile wave (seeded or unseeded, selection or not), except a library proof, whose members
+/// are their own ordinals (`std_proofs`), and a foreign borrow, whose ordinals continue a
+/// borrowed base. On a seeded wave (a mounted `std.proof` sysroot, `cache.seed`),
+/// `OrdinalInterner.canonicalize` keeps ordinals up to `max(seed_base, prefix)` (the entire
+/// `std.proof` prefix and any pre-frontier roots) untouched and canonically renumbers only new
+/// ordinals above that base, while `wave.defer_cold_ranks` stays false so std memo ranks are
+/// preserved. Only a wave this admits may settle in completion order (`run_frontier_dag`), so
+/// every DAG wave that installs a seal is canonicalized.
 fn canonical_cold(cache: Cache, wave: Wave) -> bool {
-    wave.reconcile && cache.parent is .None && cache.seed is .None && !cache.certifying && !cache.foreign
+    wave.reconcile && cache.parent is .None && !cache.certifying && !cache.foreign
 }
 
 /// Chunk size capped to at most `workers` chunks so `par_for_chunks_mut` honors the caller's

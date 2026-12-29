@@ -3788,7 +3788,7 @@ fn run_wave_seeded<S: blood_core.Stage<WaveRecorder> + std.Copy>(mut cache: Cach
     wave.obs.on = !(cache.mode is .Cold) && !(publication is .ReadOnly)
     wave.obs.selection = wave.selection
     wave.obs.lib = cache.library != 0
-    wave.defer_cold_ranks = canonical_cold(cache, wave)
+    wave.defer_cold_ranks = canonical_cold(cache, wave) && cache.seed is .None
     // Fresh unseeded cold waves deduplicate every observation in `wave.obs` with no eviction
     // (`cache.library == 0`), so skip `OrdinalInterner` hashing and slot indexing until `canonicalize`.
     if fresh_ordinals && canonical_cold(cache, wave) && wave.obs.on && cache.library == 0 {
@@ -4168,6 +4168,8 @@ struct ReadyFrontier {
     // Observation ordinals already scanned and permanently settled by `pre_admit_prior_reads`.
     // Bits are set only after `ordinals.observation` validates `ref <= MAX_ORDINAL`.
     priv preadmit_seen: std.BitSet = std.BitSet.new()
+    // Length of `bands[member_rank(.Access)]` at the last bottom-up sort (`frontier_tasks`).
+    priv access_sorted_len: u64 = 0
     // Requested worker width for frontier batches (`frontier_round`/`frontier_stall`) and serial group solves.
     priv solve_width: u64 = 1
     // Dirty-only refusal attribution state transferred onto `Wave` when `wave.issues.len() != 0`.
@@ -5761,9 +5763,38 @@ priv fn ReadyFrontier.pre_admit_prior_reads(
     }
 }
 
+/// Order ready `.Access` claims bottom-up so deeper callees and claims with waiting readers
+/// settle before their callers, reducing `.Access` retries.
+priv fn sort_access_band(mut band: Vec<u64>, at: u64, todo: [PendingClaim]) -> u64 {
+    let len = band.len()
+    if len <= at + 1 { return at }
+    let items = if at == 0 {
+        std.mem.take(mut band)
+    } else {
+        band.view_of()[at..len].to_vec()
+    }
+    items.sort_unstable_by(|a: u64, b: u64| -> std.Ordering {
+        let da = todo[a].depth
+        let db = todo[b].depth
+        if da > db { return std.Ordering.Less }
+        if da < db { return std.Ordering.Greater }
+        let ra = todo[a].readers.len()
+        let rb = todo[b].readers.len()
+        if ra > rb { return std.Ordering.Less }
+        if ra < rb { return std.Ordering.Greater }
+        if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal }
+    })
+    band = move items
+    0
+}
+
 /// Settle clean proofs before any workers run. Once a claim is dispatched
 /// it owns exactly one slot, even if a later ticket needs its result.
 priv fn frontier_tasks<S: blood_core.Stage<WaveRecorder>>(mut f: ReadyFrontier, mut cache: Cache, mut owner: blood.store_v2.Session, mut wave: Wave, stage: S, band: u64, tile: u64, mut tasks: Vec<Claim>) -> bool needs { std.sys.Fs } fails { QueryFault } {
+    if band == member_rank(.Access) && f.bands[band].len() != f.access_sorted_len {
+        f.at[band] = sort_access_band(mut f.bands[band], f.at[band], f.todo.view_of())
+        f.access_sorted_len = f.bands[band].len()
+    }
     let stopped_on_ring = false
     let preadmit = can_pre_admit_prior(cache, wave)
     let fresh: Vec<blood_core.Product> = []
@@ -5984,7 +6015,11 @@ priv fn frontier_tasks<S: blood_core.Stage<WaveRecorder>>(mut f: ReadyFrontier, 
         }
         tasks.push(Claim { product: p, gap: f.todo[i].gap })
     }
-    if f.at[band] == f.bands[band].len() { f.at[band] = 0; f.bands[band].clear() }
+    if f.at[band] == f.bands[band].len() {
+        f.at[band] = 0
+        f.bands[band].clear()
+        if band == member_rank(.Access) { f.access_sorted_len = 0 }
+    }
     if fresh.len() != 0 {
         f.pre_admit_prior_reads(mut cache, mut owner, mut wave, fresh.view_of())?
     }
