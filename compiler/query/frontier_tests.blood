@@ -4778,7 +4778,7 @@ test "band 2 rounds pair large Access rings and dag_pair prioritizes larger ring
     // dag_pair with free == 1 dispatches the largest Access ring first.
     f.scanned = 0
     let fence = blood_core.PublishFence {
-        scope: 1u64,
+        scope: blood_core.ContentDigest.zero(),
         head: blood_core.SnapshotId { root: blood_core.ContentDigest.zero() },
         generation: blood_core.CheckoutGen { value: 1u64 },
         exact: blood_core.ContentDigest.zero(),
