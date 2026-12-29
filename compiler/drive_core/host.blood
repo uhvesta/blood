@@ -453,14 +453,47 @@ pub fn efficient_macos_malloc_env(large_cache: str, space_efficient: str, max_ma
     out
 }
 
-/// Turns `--efficient` into `BLOOD_EFFICIENT=1`, which child processes and the daemon key see. In
-/// that mode on macOS the process replaces itself once with `MallocLargeCache=0`,
-/// `MallocSpaceEfficient=1`, and `MallocMaxMagazines=4` set (for any not already set by the
-/// caller), since libmalloc reads them only at process start. `.None` continues in this process.
-pub fn efficient_reexec(args: Vec<str>) -> Option<u8> needs { std.os.Libc } {
+/// Whether `verb` is a heavy macOS compilation/test verb that benefits from `MallocLargeCache=0`
+/// by default (avoiding ~2.9 GB of empty `Malloc Large` cache), excluding fast help/version
+/// requests before `--`.
+pub fn is_heavy_malloc_verb(verb: str, args: Vec<str>) -> bool {
+    if verb != "build" && verb != "test" { return false }
+    for a in args {
+        if a == "--" { return true }
+        if a == "--help" || a == "-h" || a == "--help-all" || a == "--version" || a == "-V" { return false }
+    }
+    true
+}
+
+/// macOS `libmalloc` environment overrides to apply on re-exec when unset by the caller:
+/// - In `--efficient` mode (any verb): `MallocLargeCache=0`, `MallocSpaceEfficient=1`, and
+///   `MallocMaxMagazines=<EFFICIENT_MAX_JOBS>`.
+/// - Otherwise for heavy verbs (`build`, `test`): `MallocLargeCache=0` only, respecting any
+///   explicit `MallocLargeCache` override.
+/// - Otherwise (fast/trivial verbs such as `--version`, `help`, `check`): none.
+pub fn macos_malloc_env_for(efficient: bool, heavy_verb: bool, large_cache: str, space_efficient: str, max_magazines: str) -> Vec<(str, str)> {
+    if efficient {
+        return efficient_macos_malloc_env(large_cache, space_efficient, max_magazines)
+    }
+    let out: Vec<(str, str)> = []
+    if heavy_verb && large_cache == "" {
+        out.push(("MallocLargeCache", "0"))
+    }
+    out
+}
+
+/// Turns `--efficient` into `BLOOD_EFFICIENT=1`, which child processes and the daemon key see. On
+/// macOS, replaces the process once with unset `libmalloc` knobs:
+/// - `--efficient` / `BLOOD_EFFICIENT=1` (any verb): `MallocLargeCache=0`,
+///   `MallocSpaceEfficient=1`, and `MallocMaxMagazines=4`.
+/// - Heavy verbs (`build`, `test`) when `MallocLargeCache` is unset: `MallocLargeCache=0`.
+/// Fast verbs (`--version`, `help`, `check`, etc.) never re-exec. `.None` continues in this process.
+pub fn efficient_reexec(args: Vec<str>, verb: str) -> Option<u8> needs { std.os.Libc } {
     if efficient_flag(args) { host_setenv("BLOOD_EFFICIENT", "1") }
-    if !efficient_mode() || std.os.linux() || (std.os.target() is .Windows) || (std.os.target() is .Wasm) { return .None }
-    let missing = efficient_macos_malloc_env(
+    if std.os.linux() || (std.os.target() is .Windows) || (std.os.target() is .Wasm) { return .None }
+    let missing = macos_malloc_env_for(
+        efficient_mode(),
+        is_heavy_malloc_verb(verb, args),
         env_text("MallocLargeCache"),
         env_text("MallocSpaceEfficient"),
         env_text("MallocMaxMagazines"),

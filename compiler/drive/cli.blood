@@ -1019,7 +1019,7 @@ pub fn main() -> u8 {
     if provide { std.os.Libc } { blood.drive_core.toolchain_maybe_dispatch(fast_args, install_mode) } is .Some(code) {
         return code
     }
-    if provide { std.os.Libc } { blood.drive_core.efficient_reexec(fast_args) } is .Some(code) {
+    if provide { std.os.Libc } { blood.drive_core.efficient_reexec(fast_args, scan_verb(fast_args)) } is .Some(code) {
         return code
     }
     let disk = blood.drive_core.system_disk()
