@@ -230,7 +230,7 @@ priv fn emit_stage_jobs(
 /// [[libllvm_tile_weight]] via [[libllvm_lpt_order]], so callers do not pre-sort by raw IR size.
 /// Each job carries the optimization level its shard earns, so a data or all-cold shard never
 /// pays for the plan's level.
-priv fn emit_libllvm_objs_streaming(plan: EmitPlan, cc: CcIdentity, jobs: Vec<CcJob>, host_write: HostObjWrite, owned_irs: Option<std.sync.Mutex<Vec<str>>> = .None) -> Vec<LibllvmTileOut> needs { std.os.Libc } fails { LlvmFault } {
+priv fn emit_libllvm_objs_streaming(plan: EmitPlan, cc: CcIdentity, jobs: Vec<CcJob>, host_write: HostObjWrite, use_owned_irs: bool, owned_irs: std.sync.Mutex<Vec<str>>) -> Vec<LibllvmTileOut> needs { std.os.Libc } fails { LlvmFault } {
     let l = libllvm_load()?
     let o = emit_llvm_options(cc)
     let n: u64 = jobs.len()
@@ -240,9 +240,10 @@ priv fn emit_libllvm_objs_streaming(plan: EmitPlan, cc: CcIdentity, jobs: Vec<Cc
         unit_indices.push(jobs[k].unit)
         levels.push(jobs[k].level)
     }
-    match owned_irs {
-        Option.Some(irs) => libllvm_compile_and_write_units_tiered_owned(l, plan.units.view_of(), jobs.view_of(), unit_indices.view_of(), levels.view_of(), o, host_write, irs)?
-        Option.None => libllvm_compile_and_write_units_tiered(l, plan.units.view_of(), jobs.view_of(), unit_indices.view_of(), levels.view_of(), o, host_write)?
+    if use_owned_irs {
+        libllvm_compile_and_write_units_tiered_owned(l, plan.units.view_of(), jobs.view_of(), unit_indices.view_of(), levels.view_of(), o, host_write, owned_irs)?
+    } else {
+        libllvm_compile_and_write_units_tiered(l, plan.units.view_of(), jobs.view_of(), unit_indices.view_of(), levels.view_of(), o, host_write)?
     }
 }
 
@@ -615,7 +616,17 @@ priv fn compile_objects_backed(
     let objs_fd: std.os.DirFd = emit_ensure_real_dir(objs_dir)?
     defer std.os.DirFd.close_quiet(move objs_fd)
     let batch = emit_compile_objects_stage(plan, cfg, objs_dir, keep_stage, backing_objs, host_publish)?
-    emit_compile_objects_run(plan, cfg, objs_dir, keep_stage, move batch, Option.None)?
+    let empty_irs: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    let res = try {
+        emit_compile_objects_run(plan, cfg, objs_dir, keep_stage, move batch, false, empty_irs)?
+    } catch {
+        err => {
+            let _ = std.sync.Mutex.into_inner<Vec<str>>(move empty_irs)
+            fail err
+        }
+    }
+    let _ = std.sync.Mutex.into_inner<Vec<str>>(move empty_irs)
+    res
 }
 
 /// Variant of [[compile_objects_backed]] that releases `plan.units[*].ir` as early as possible
@@ -634,20 +645,18 @@ priv fn compile_objects_backed_release(
     let objs_fd: std.os.DirFd = emit_ensure_real_dir(objs_dir)?
     defer std.os.DirFd.close_quiet(move objs_fd)
     let batch = emit_compile_objects_stage(plan, cfg, objs_dir, keep_stage, backing_objs, host_publish)?
-    if !release_ir {
-        return emit_compile_objects_run(plan, cfg, objs_dir, keep_stage, move batch, Option.None)?
-    }
     let total = batch.st.jobs.len()
-    if total == 0u64 || !batch.in_process {
+    let use_owned = release_ir && total > 0u64 && batch.in_process && !blood.drive_core.env_is_one(LIBLLVM_TRACE_ENV)
+    if release_ir && (total == 0u64 || !batch.in_process) {
         emit_clear_unit_irs(mut plan.units)
-        return emit_compile_objects_run(plan, cfg, objs_dir, keep_stage, move batch, Option.None)?
     }
-    if blood.drive_core.env_is_one(LIBLLVM_TRACE_ENV) {
-        return emit_compile_objects_run(plan, cfg, objs_dir, keep_stage, move batch, Option.None)?
+    let owned_irs: std.sync.Mutex<Vec<str>> = if use_owned {
+        std.sync.Mutex.new(emit_take_owned_job_irs(mut plan.units, batch.st.jobs))
+    } else {
+        std.sync.Mutex.new([])
     }
-    let owned_irs: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(emit_take_owned_job_irs(mut plan.units, batch.st.jobs))
     let res = try {
-        emit_compile_objects_run(plan, cfg, objs_dir, keep_stage, move batch, Option.Some(owned_irs))?
+        emit_compile_objects_run(plan, cfg, objs_dir, keep_stage, move batch, use_owned, owned_irs)?
     } catch {
         err => {
             let _ = std.sync.Mutex.into_inner<Vec<str>>(move owned_irs)
@@ -664,7 +673,8 @@ priv fn emit_compile_objects_run(
     objs_dir: str,
     keep_stage: bool,
     move batch: CcStagedBatch,
-    owned_irs: Option<std.sync.Mutex<Vec<str>>>,
+    use_owned_irs: bool,
+    owned_irs: std.sync.Mutex<Vec<str>>,
 ) -> CompileObjectsResult needs { std.os.Libc } fails { EmitFault } {
     let CcStagedBatch { st, pgo_builder, host_pub_cfg, pid, nonce, stage_dir, in_process, eff_cc } = move batch
     let pgo_use = cc_is_pgo_use(cfg.cc)
@@ -694,7 +704,7 @@ priv fn emit_compile_objects_run(
     if in_process {
         let cc_start_ns = blood.drive_core.clock_now_ns()
         let outcomes: Vec<LibllvmTileOut> = try {
-            emit_libllvm_objs_streaming(plan, cfg.cc, st.jobs, host_write, owned_irs)?
+            emit_libllvm_objs_streaming(plan, cfg.cc, st.jobs, host_write, use_owned_irs, owned_irs)?
         } catch {
             LlvmFault { msg } => {
                 emit_finish_stage(stage_dir, keep_stage)
