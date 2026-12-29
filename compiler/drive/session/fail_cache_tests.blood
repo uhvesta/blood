@@ -1,0 +1,106 @@
+/// Tests for `k2-fail-cache`: fast repeated broken `blood check` / `blood build` replay.
+namespace blood.drive;
+
+priv fn fc_count(db: str) -> u64 needs { std.sys.Fs } {
+    (std.sys.Fs.list(fail_cache_dir(db)) ?? []).len()
+}
+
+priv fn fc_file(db: str) -> str needs { std.sys.Fs } {
+    let dir = fail_cache_dir(db)
+    let entries = std.sys.Fs.list(dir) ?? return ""
+    if entries.len() != 1 { return "" }
+    "$dir/${entries[0].name}"
+}
+
+/// Re-seal the kept failure verdict at `path` with `text` under the key it already holds so tests
+/// can prove a repeat actually answered from `k2-fail-cache` rather than recomputing.
+priv fn fc_plant(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read(path) ?? return false
+    let held = blood.store_v2.open_envelope<FailCacheEntry>(FAIL_CACHE_TAG, raw.view_of()) ?? return false
+    let bytes = blood_core.packed(FailCacheEntry { key: held.key, text: text.clone(), code: 1u8 })
+    let sealed = blood.store_v2.envelope(FAIL_CACHE_TAG, bytes.view_of())
+    std.sys.Fs.write_atomic(path, sealed.view_of()) ?? return false
+    true
+}
+
+priv fn fc_run(root: str, inv: CliInvocation, id: blood.emit.BinaryIdentity) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    blood.dev_x64.enable_test_host_override()
+    let prof = blood.drive_core.RunProfile.with_sink(.Off)
+    let lib = QueryStd {}
+    try { qv2_run(inv, root.clone(), mut lib, id, mut prof)? } catch {
+        blood.drive_core.IoFailed { path, code } => b2b_fault(blood.drive_core.IoFailed { path, code })
+        blood.drive_core.BackingRefused { dir, .. } => blood.diag.Rendered { text: "error: $dir: backing refused\n", code: 2u8 }
+    }
+}
+
+test "K2 fail cache replays unchanged broken check and invalidates on fix" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = lc_quiet()
+        defer { lc_restore(quiet) }
+        let dir = std.os.temp_dir(sse_tmp(), "fail-cache-hit")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/app"
+        let db = "$dir/db"
+        b2b_put(root, "package.blood", "Package { name: \"app\", version: \"0.1.0\" }\n")
+        b2b_put(root, "lib.blood", "namespace app;\npub fn broken() -> u64 { \"not-a-u64\" }\n")
+        let id = blood.emit.BinaryIdentity.from_hash(blood.Hash { a: 6, b: 1, c: 2, d: 3 }, "")?
+        let inv = b2b_inv(db.clone(), Command.Check { names: [] })
+
+        // 1. Cold broken check fails and populates k2-fail-cache.
+        let cold = fc_run(root, inv.clone(), id.clone())
+        assert cold.code == 1u8
+        assert fc_count(db) == 1
+
+        // 2. Unchanged repeat returns the exact same diagnostics and exit code.
+        let warm = fc_run(root, inv.clone(), id.clone())
+        assert warm.code == cold.code && warm.text == cold.text && warm.compact_text == cold.compact_text
+
+        // 3. Re-sealing the cache entry proves the repeat actually hit k2-fail-cache.
+        let path = fc_file(db)
+        assert path != "" && fc_plant(path, "planted-fail-cache-hit\n")
+        let hit = fc_run(root, inv.clone(), id.clone())
+        assert hit.code == 1u8 && hit.text == "planted-fail-cache-hit\n"
+
+        // 4. Fixing the error immediately invalidates the cached failure and succeeds.
+        b2b_put(root, "lib.blood", "namespace app;\npub fn broken() -> u64 { 42 }\n")
+        let fixed = fc_run(root, inv.clone(), id.clone())
+        assert fixed.code == 0u8
+    }
+}
+
+test "K2 fail cache invalidates on changed error, flags, and env bypass" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = lc_quiet()
+        defer { lc_restore(quiet) }
+        let dir = std.os.temp_dir(sse_tmp(), "fail-cache-inv")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/app"
+        let db = "$dir/db"
+        b2b_put(root, "package.blood", "Package { name: \"app\", version: \"0.1.0\" }\n")
+        b2b_put(root, "lib.blood", "namespace app;\npub fn f1() -> u64 { \"bad1\" }\n")
+        let id = blood.emit.BinaryIdentity.from_hash(blood.Hash { a: 6, b: 2, c: 3, d: 4 }, "")?
+        let inv = b2b_inv(db.clone(), Command.Check { names: [] })
+
+        let first = fc_run(root, inv.clone(), id.clone())
+        assert first.code == 1u8
+        let path = fc_file(db)
+        assert path != "" && fc_plant(path, "stale-error\n")
+
+        // Changing the error in source must miss and produce fresh diagnostics.
+        b2b_put(root, "lib.blood", "namespace app;\npub fn f1() -> u64 { true }\n")
+        let second = fc_run(root, inv.clone(), id.clone())
+        assert second.code == 1u8 && second.text != "stale-error\n"
+
+        // Changing format flag must miss and produce fresh diagnostics in the new format.
+        let json_inv = CliInvocation { format: blood.diag.RenderFormat.Json, ..inv.clone() }
+        let json_res = fc_run(root, json_inv, id.clone())
+        assert json_res.code == 1u8 && json_res.text.starts_with("{")
+
+        // BLOOD_NO_VERDICT_CACHE=1 bypasses the cached entry.
+        assert fc_plant(path, "planted-bypass\n")
+        blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "1")
+        let bypassed = fc_run(root, inv.clone(), id.clone())
+        blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "")
+        assert bypassed.code == 1u8 && bypassed.text != "planted-bypass\n"
+    }
+}
