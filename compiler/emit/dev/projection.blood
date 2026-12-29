@@ -666,6 +666,7 @@ priv fn dev_partition_core(check: DevClosure, ctx: DirectWorkerCtx, mut inp: Dir
     plan.workers = if width < inp.workers { width } else { inp.workers }
     let leaf_pool = if selection is .None && work.len() > 1u64 { dev_build_leaf_pool(ctx, work) } else { DevLeafPool {} }
     let parts = dev_direct_parts(ctx, work, leaf_pool, plan.workers)
+    { let _dead_leaves = move leaf_pool }
     let lowered: Vec<(blood.Hash, compiler.ObjImage, u8, Vec<str>)> = Vec.with_capacity(work.len())
     let any_inlined = false
     while parts.len() != 0 {
@@ -883,6 +884,22 @@ priv struct DevColdDecline {
     priv reason: str
 }
 
+/// Cap direct-emit worker fan-out under `--efficient` to bound peak concurrent per-worker
+/// BIR decode, regalloc, and glue scratch memory.
+pub fn dev_effective_workers(workers: u64, efficient: bool) -> u64 {
+    if efficient && workers > 4u64 { 4u64 } else { workers }
+}
+
+/// Optional `QuerySession` release hook for cold direct batch emission: when `allow` is true,
+/// `dev_select_projection_layer1` snapshots `ClosedBundle` into `fallback_closed`, drops the
+/// multi-GB `QuerySession` heap via `cs.release_for_emit()` before lowering/provisioning, and
+/// sets `released = true`.
+pub struct DevSessionRelease {
+    pub allow: bool = false
+    pub released: bool = false
+    pub fallback_closed: Option<blood.query.ClosedBundle> = .None
+}
+
 priv fn dev_project_checked_with(
     bundle: DevBundleSummary,
     move checked: DevClosure,
@@ -892,6 +909,7 @@ priv fn dev_project_checked_with(
     mut dir: DevDirectory,
     layer1: Option<(ResolvedLayer1, Layer1Index)>,
 ) -> DevProjection needs { std.os.Libc } fails { EmitFault, DevColdDecline } {
+    inp.workers = dev_effective_workers(inp.workers, blood.drive_core.efficient_mode())
     let DevProjectJob { publish, start, planned, verified } = move job
     let x64 = compiler.target_from_triple(bundle.target) is .Some(.X86_64Linux)
     let backend = if x64 { "x64" } else { "arm64" }
@@ -1093,6 +1111,7 @@ priv fn dev_select_projection_layer1(
     host_cache: Option<str>,
     host_cache_access: HostCacheAccess,
     layer1: Option<(ResolvedLayer1, Layer1Index)>,
+    mut release: DevSessionRelease,
 ) -> (DevRoots, DevProjection)
     needs { std.os.Libc, std.sys.Fs } fails { EmitFault, DevColdDecline } {
     let l1_idx: Option<Layer1Index> = match layer1 {
@@ -1105,11 +1124,17 @@ priv fn dev_select_projection_layer1(
         blood.dev.Fallback { reason } => fail DevColdDecline { kind: .Closure, reason }
         e => fail e
     }
+    if release.allow {
+        release.fallback_closed = .Some(prog.clone())
+        cs.release_for_emit()
+        release.released = true
+    }
     let bundle = dev_bundle_summary(prog)
     let c = selection.contract.clone()
     let (_, inp, _, _) = emit_build_direct_input(move prog, c.purpose, c.clang, cc, c.cache, c.emitter, c.jobs, host_cache)?
     inp.host_cache_access = host_cache_access
     let job = DevProjectJob { publish: .SelectionClosed, start, planned, verified }
-    let projected = dev_project_checked_with(bundle, move checked, move inp, move selection.sources.clone(), move job, mut dir, layer1)?
+    let sources = std.mem.replace<Map<blood.link.UnitId, compiler.UnitSource>>(mut selection.sources, Map.new())
+    let projected = dev_project_checked_with(bundle, move checked, move inp, move sources, move job, mut dir, layer1)?
     (roots, projected)
 }

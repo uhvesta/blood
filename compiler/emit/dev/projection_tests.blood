@@ -201,3 +201,24 @@ test "compiler/emit/dev non-test sources bind OffPoolTasks in dev_direct_parts a
         assert saw_binding
     }
 }
+
+test "dev_effective_workers caps worker fan-out under efficient mode and preserves default" {
+    assert dev_effective_workers(16u64, false) == 16u64
+    assert dev_effective_workers(8u64, false) == 8u64
+    assert dev_effective_workers(16u64, true) == 4u64
+    assert dev_effective_workers(5u64, true) == 4u64
+    assert dev_effective_workers(4u64, true) == 4u64
+    assert dev_effective_workers(2u64, true) == 2u64
+    assert dev_effective_workers(1u64, true) == 1u64
+}
+
+test "DevSessionRelease defaults to disabled and unreleased with no fallback bundle" {
+    let r = DevSessionRelease {}
+    assert !r.allow
+    assert !r.released
+    assert r.fallback_closed is .None
+    let enabled = DevSessionRelease { allow: true }
+    assert enabled.allow
+    assert !enabled.released
+    assert enabled.fallback_closed is .None
+}
