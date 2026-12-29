@@ -3889,6 +3889,7 @@ test "LocalDev std_prefix_pin skips sync and recovers from mid-pack zeroed memo.
     }
 }
 
+@derive(Copy)
 priv struct SeedCalleesStage {}
 
 impl blood_core.Stage<WaveRecorder> for SeedCalleesStage {
