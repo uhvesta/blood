@@ -361,6 +361,7 @@ pub fn QuerySession.release_cohort(mut cs: QuerySession, root: blood_core.Produc
     for k in drop_keys { let _ = cs.reader.members.remove(k) }
     let _ = cs.reader.wave.computed.remove(link)
     cs.reader.wave.cut = .None
+    if release_should_trim(std.perf.rss_bytes()) { let _ = std.rt.trim_heap() }
     // Matching `cache.objects` entries stay until LRU eviction (`cache_evict`); follow up after #1654.
 }
 

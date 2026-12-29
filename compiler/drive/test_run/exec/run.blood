@@ -820,6 +820,7 @@ fn k2_run_cohort_session(mut disk: blood.drive_core.Disk, owner: blood.store_v2.
         }
         return
     }
+    cs.drop_non_close_facets()
     let pin = cs.result.evaluated.fence
     let before_close_passes = cs.ledger().work.close_passes
     let before_close_reads = cs.ledger().work.close_reads

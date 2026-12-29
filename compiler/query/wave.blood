@@ -123,6 +123,10 @@ pub struct Wave {
     // While `run_frontier_dag` lends the owner's image to its workers: the raw `Shared<Store>`
     // Thread 0 admits from instead of the owner (0 otherwise), and the fence it was lent at.
     dag_store: u64 = 0
+    // Set by `QuerySession.drop_pre_close_facets` when the caller is about to `release_for_emit`
+    // immediately after closing: `prepare_close_predecoded` removes each resident `.Instance`
+    // entry from `computed` as soon as it is decoded into `PredecodedUnit`.
+    priv drain_instances_on_close: bool = false
     dag_fence: Option<blood_core.PublishFence> = .None
     // Fence at which `run_frontier_dag` already ran best-effort `Session.admit_image` on this wave.
     dag_image_fence: Option<blood_core.PublishFence> = .None
