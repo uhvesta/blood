@@ -4796,7 +4796,21 @@ test "canonical_cold admits seeded waves while canonical_install preserves std p
     let wave = Wave { domains: req.domains, parameters: Map.new(), reconcile: true }
     let sub_a = InternSubject.Member(blood_core.DefId { hi: 1, lo: 100 })
     let sub_b = InternSubject.Member(blood_core.DefId { hi: 1, lo: 200 })
-    let c1 = Cache { pin: CacheStamp.zero(), mode: .Incremental, seed: .Some(prefix), library: 7u32 }
+    let z = blood_core.ContentDigest.zero()
+    let zero_pin = CacheStamp {
+        snapshot: blood_core.Snapshot {
+            image: blood_core.WorkspaceImage { definitions: z, bindings: z, assets: z },
+            indexes: z,
+            parents: .Genesis,
+        },
+        fence: blood_core.PublishFence {
+            scope: z,
+            head: blood_core.SnapshotId { root: z },
+            generation: blood_core.CheckoutGen { value: 0u64 },
+            exact: z,
+        },
+    }
+    let c1 = Cache { pack_dir: "", pin: zero_pin, mode: .Incremental, seed: .Some(prefix), library: 7u32 }
     c1.ordinals.prefix = prefix.intern_len
     c1.ordinals.seed_base = prefix.intern_len
     c1.ordinals.from_ord.push(sub_a.clone())
@@ -4807,7 +4821,7 @@ test "canonical_cold admits seeded waves while canonical_install preserves std p
     c1.index.insert(7u32, 0u64)
     c1.index.insert(11u32, 1u64)
     c1.index.insert(12u32, 2u64)
-    let c2 = Cache { pin: CacheStamp.zero(), mode: .Incremental, seed: .Some(prefix), library: 7u32 }
+    let c2 = Cache { pack_dir: "", pin: zero_pin, mode: .Incremental, seed: .Some(prefix), library: 7u32 }
     c2.ordinals.prefix = prefix.intern_len
     c2.ordinals.seed_base = prefix.intern_len
     c2.ordinals.from_ord.push(sub_b)

@@ -503,7 +503,8 @@ test "dev_select_projection and selection_patch preserve apple_objc and round-tr
                 let sel3 = di_objc_selection(prod, link3, target.clone(), emitter.clone(), objs_dir, tool)
                 assert selection_patch(mut cs3, sel3, stream, stream.path, 0)? is .None
                 let dir3 = DevDirectory { provider: provider3 }
-                let (_, proj3) = dev_select_projection_layer1(mut cs3, mut sel3, cc, mut dir3, 0, Option<str>.None, HostCacheAccess.ReadWrite, .None)?
+                let no_rel3 = DevSessionRelease {}
+                let (_, proj3) = dev_select_projection_layer1(mut cs3, mut sel3, cc, mut dir3, 0, Option<str>.None, HostCacheAccess.ReadWrite, .None, mut no_rel3)?
                 assert proj3.request.source.rt.apple_objc
                 cs3.close()
             }
@@ -602,8 +603,9 @@ test "dev_select_projection invalidates when direct-provide @objc call flips app
         let sel2 = di_objc_selection(prod, link2, target, emitter, objs_dir, tool)
         assert selection_patch(mut cs2, sel2, stream, stream.path, 0)? is .None
         let dir2 = DevDirectory { provider: provider2 }
+        let no_rel2 = DevSessionRelease {}
         let (_, proj2) = try {
-            dev_select_projection_layer1(mut cs2, mut sel2, cc, mut dir2, 0, Option<str>.None, HostCacheAccess.ReadWrite, .None)?
+            dev_select_projection_layer1(mut cs2, mut sel2, cc, mut dir2, 0, Option<str>.None, HostCacheAccess.ReadWrite, .None, mut no_rel2)?
         } catch {
             DevColdDecline { reason, .. } => {
                 fail compiler.BodyGap { reason: "step2 fallback: $reason" }
@@ -1973,7 +1975,8 @@ test "standalone x64 decline reuses prepared projection without second close or 
                 let ro_hc = "$root/ro-host-cache"
                 let ext_prov = "$root/ext-provision"
                 blood.drive_core.host_setenv("BLOOD_DEV_PROVISION", ext_prov)
-                let ro_attempt = dev_try_standalone_prepared(prep.clone(), sel.clone(), scc.clone(), Option<str>.Some { value: ro_hc.clone() }, HostCacheAccess.ReadOnly, dir.clone(), 0)?
+                let prep_ro = prep.clone()
+                let ro_attempt = dev_try_standalone_prepared(mut prep_ro, sel.clone(), scc.clone(), Option<str>.Some { value: ro_hc.clone() }, HostCacheAccess.ReadOnly, dir.clone(), 0)?
                 if move ro_attempt is .Declined { reused: .Some((rctx, rinp, runits, rl, rn)), .. } {
                     assert rinp.host_cache_access is HostCacheAccess.ReadOnly
                     rinp.cc = real_cc.clone()
@@ -1984,7 +1987,8 @@ test "standalone x64 decline reuses prepared projection without second close or 
                     assert !(std.sys.Fs.exists(ext_prov.clone()) ?? true)
                 } else { assert false }
 
-                let none_attempt = dev_try_standalone_prepared(prep.clone(), sel, scc, Option<str>.None, HostCacheAccess.ReadWrite, dir.clone(), 0)?
+                let prep_none = prep.clone()
+                let none_attempt = dev_try_standalone_prepared(mut prep_none, sel, scc, Option<str>.None, HostCacheAccess.ReadWrite, dir.clone(), 0)?
                 if move none_attempt is .Declined { reused: .Some((nctx, ninp, nunits, nl, nn)), .. } {
                     ninp.cc = real_cc
                     let nproj = dev_finish_provider(DevProviderTarget { bundle, ctx: nctx, backend: "x64", x64: true }, move prep.checked, move ninp, move nunits, Map.new(), mut dir, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower: nl, native: nn })?
@@ -2148,7 +2152,7 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         let no_rel_hit = DevSessionRelease {}
         let (roots_hit, proj_hit) = selection_project_cold(
             mut cs, mut sel_hit,
-            SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+            SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut dir_hit,
 
             .Some(SelectionPrepared { prep: prep_l1.clone(), checked_layer1: .Some(l1_digest) }),
@@ -2159,7 +2163,7 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         let no_rel_miss = DevSessionRelease {}
         let (roots_miss, proj_miss) = selection_project_cold(
             mut cs, mut sel_miss,
-            SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+            SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut dir_miss,
 
             .Some(SelectionPrepared { prep: prep_none.clone(), checked_layer1: .None }),
@@ -2170,7 +2174,7 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         let no_rel_cold = DevSessionRelease {}
         let (roots_cold, proj_cold) = selection_project_cold(
             mut cs, mut sel_cold,
-            SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+            SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut dir_cold,
 
             .None, .None, .Some((l1.clone(), l1_idx.clone())), mut no_rel_cold,
@@ -2187,22 +2191,23 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         assert root_hit_h == root_miss_h && root_hit_h == root_cold_h
 
         // Non-empty Layer-1 `symbols`/`units` digest matches and matches unprepared cold parity.
+        let no_rel = DevSessionRelease {}
         let (roots_ne_hit, proj_ne_hit) = selection_project_cold(
             mut cs, mut sel_ne,
-            SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+            SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut ne_dir,
 
             .Some(SelectionPrepared { prep: prep_ne, checked_layer1: .Some(l1_ne_digest) }),
-            .None, .Some((l1_ne.clone(), l1_ne_idx.clone())),
+            .None, .Some((l1_ne.clone(), l1_ne_idx.clone())), mut no_rel,
         )?
         let dir_ne_cold = DevDirectory { provider }
         let sel_ne_cold = sel.clone()
         let (roots_ne_cold, proj_ne_cold) = selection_project_cold(
             mut cs, mut sel_ne_cold,
-            SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+            SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut dir_ne_cold,
 
-            .None, .None, .Some((l1_ne.clone(), l1_ne_idx.clone())),
+            .None, .None, .Some((l1_ne.clone(), l1_ne_idx.clone())), mut no_rel,
         )?
         assert proj_ne_hit.reverified == 0 && proj_ne_cold.reverified == 0
         assert proj_ne_hit.objects.len() == proj_ne_cold.objects.len()
@@ -2222,11 +2227,11 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         assert try {
             let _ = selection_project_cold(
                 mut cs, mut sel_p_hit,
-                SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+                SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
                 mut dir_p_hit,
 
                 .Some(SelectionPrepared { prep: poisoned.clone(), checked_layer1: .Some(l1_digest) }),
-                .None, .Some((l1.clone(), l1_idx.clone())),
+                .None, .Some((l1.clone(), l1_idx.clone())), mut no_rel,
             )?
             false
         } catch {
@@ -2239,11 +2244,11 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         let sel_p_none = sel_l1.clone()
         let (_, proj_p_none) = selection_project_cold(
             mut cs, mut sel_p_none,
-            SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+            SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut dir_p_none,
 
             .Some(SelectionPrepared { prep: poisoned.clone(), checked_layer1: .None }),
-            .None, .Some((l1.clone(), l1_idx.clone())),
+            .None, .Some((l1.clone(), l1_idx.clone())), mut no_rel,
         )?
         assert proj_p_none.reverified == 0 && proj_p_none.objects.len() == proj_miss.objects.len()
 
@@ -2251,11 +2256,11 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         let sel_p_diff = sel_l1.clone()
         let (_, proj_p_diff) = selection_project_cold(
             mut cs, mut sel_p_diff,
-            SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+            SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut dir_p_diff,
 
             .Some(SelectionPrepared { prep: poisoned.clone(), checked_layer1: .Some(other_digest) }),
-            .None, .Some((l1.clone(), l1_idx.clone())),
+            .None, .Some((l1.clone(), l1_idx.clone())), mut no_rel,
         )?
         assert proj_p_diff.reverified == 0 && proj_p_diff.objects.len() == proj_miss.objects.len()
 
@@ -2265,11 +2270,11 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         assert try {
             let _ = selection_project_cold(
                 mut cs, mut sel_p_ne_hit,
-                SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+                SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
                 mut dir_p_ne_hit,
 
                 .Some(SelectionPrepared { prep: poisoned.clone(), checked_layer1: .Some(l1_ne_digest) }),
-                .None, .Some((l1_ne.clone(), l1_ne_idx.clone())),
+                .None, .Some((l1_ne.clone(), l1_ne_idx.clone())), mut no_rel,
             )?
             false
         } catch {
@@ -2281,11 +2286,11 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         let sel_p_ne_miss = sel_l1.clone()
         let (_, proj_p_ne_miss) = selection_project_cold(
             mut cs, mut sel_p_ne_miss,
-            SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+            SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut dir_p_ne_miss,
 
             .Some(SelectionPrepared { prep: poisoned.clone(), checked_layer1: .Some(l1_digest) }),
-            .None, .Some((l1_ne, l1_ne_idx)),
+            .None, .Some((l1_ne, l1_ne_idx)), mut no_rel,
         )?
         assert proj_p_ne_miss.reverified == 0 && proj_p_ne_miss.objects.len() == proj_ne_cold.objects.len()
 
@@ -2293,11 +2298,11 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         let sel_p_empty_miss = sel_l1.clone()
         let (_, proj_p_empty_miss) = selection_project_cold(
             mut cs, mut sel_p_empty_miss,
-            SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+            SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut dir_p_empty_miss,
 
             .Some(SelectionPrepared { prep: poisoned.clone(), checked_layer1: .Some(l1_ne_digest) }),
-            .None, .Some((l1.clone(), l1_idx.clone())),
+            .None, .Some((l1.clone(), l1_idx.clone())), mut no_rel,
         )?
         assert proj_p_empty_miss.reverified == 0 && proj_p_empty_miss.objects.len() == proj_miss.objects.len()
 
@@ -2309,11 +2314,11 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         assert try {
             let _ = selection_project_cold(
                 mut cs, mut sel_p_base,
-                SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+                SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
                 mut dir_p_base,
 
                 .Some(SelectionPrepared { prep: poisoned_base, checked_layer1: .None }),
-                .None, .None,
+                .None, .None, mut no_rel,
             )?
             false
         } catch {
@@ -2325,11 +2330,11 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         let sel_p_nol1 = sel_l1
         let (_, proj_p_nol1) = selection_project_cold(
             mut cs, mut sel_p_nol1,
-            SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+            SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut dir_p_nol1,
 
             .Some(SelectionPrepared { prep: poisoned, checked_layer1: .Some(l1_digest) }),
-            .None, .None,
+            .None, .None, mut no_rel,
         )?
         assert proj_p_nol1.reverified == 0 && proj_p_nol1.objects.len() == proj_miss.objects.len()
 
@@ -2341,7 +2346,7 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         let out_d1 = "$root/out-d1"
         let dyn_new = selection_try_dynamic_layer1(
             mut cs, mut sel_d1,
-            SelectionDynamicCtx { c: contract, stream: no_stream, path: out_d1, host_cache: no_cache, start: 0, host_cache_access: .ReadOnly },
+            SelectionDynamicCtx { c: dev_contract_meta(contract), stream: no_stream, path: out_d1, host_cache: no_cache, start: 0, host_cache_access: .ReadOnly },
             mut dir_d1, .None, l1.clone(), l1_idx.clone(),
         )?
         let has_interp = blood.dev_x64.host_dynamic_interp(DX_TARGET) is .Some(_)
@@ -2358,7 +2363,7 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         let out_d2 = "$root/out-d2"
         let dyn_existing = selection_try_dynamic_layer1(
             mut cs, mut sel_d2,
-            SelectionDynamicCtx { c: contract, stream: no_stream, path: out_d2, host_cache: no_cache, start: 0, host_cache_access: .ReadOnly },
+            SelectionDynamicCtx { c: dev_contract_meta(contract), stream: no_stream, path: out_d2, host_cache: no_cache, start: 0, host_cache_access: .ReadOnly },
             mut dir_d2, .Some(SelectionPrepared { prep: prep_none, checked_layer1: .None }), l1.clone(), l1_idx.clone(),
         )?
         let (got_existing_tag, existing_reused): (Option<blood.Hash>, Option<SelectionDynamicReused>) = match move dyn_existing {
@@ -2400,7 +2405,7 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
             let out_r1 = "$root/out-r1"
             let dyn_r1 = selection_try_dynamic_layer1(
                 mut cs, mut sel_r1,
-                SelectionDynamicCtx { c: contract, stream: no_stream, path: out_r1, host_cache: project_cache, start: 0, host_cache_access: .ReadOnly },
+                SelectionDynamicCtx { c: dev_contract_meta(contract), stream: no_stream, path: out_r1, host_cache: project_cache, start: 0, host_cache_access: .ReadOnly },
                 mut dir_r1, .None, l1.clone(), l1_idx.clone(),
             )?
             let .Declined { prepared: .Some(sp_r1), layer1: (rl1, rl1_idx), reused: .Some(kept_r1) } = move dyn_r1 else { return assert false }
@@ -2408,8 +2413,8 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
             let sel_ref = sel_hit.clone()
             let (_, proj_ref) = selection_project_cold(
                 mut cs, mut sel_ref,
-                SelectionProjectEnv { c: contract, scc: scc, cc: v3_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
-                mut dir_ref, .None, .None, .Some((l1.clone(), l1_idx.clone())),
+                SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: v3_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+                mut dir_ref, .None, .None, .Some((l1.clone(), l1_idx.clone())), mut no_rel,
             )?
             assert kept_r1.l1_digest == l1_digest
             assert kept_r1.units.objects.len() == proj_ref.objects.len() && kept_r1.units.reverified == 0u64
@@ -2417,10 +2422,10 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
             poisoned_r1.checked.decline = "sentinel-dyn-must-reuse"
             let (_, proj_reused) = selection_project_cold(
                 mut cs, mut sel_r1,
-                SelectionProjectEnv { c: contract, scc: scc, cc: v3_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+                SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: v3_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
                 mut dir_r1,
                 .Some(SelectionPrepared { prep: poisoned_r1.clone(), checked_layer1: .Some(l1_digest) }),
-                .None, .Some((rl1, rl1_idx)), .Some(kept_r1),
+                .None, .Some((rl1, rl1_idx)), mut no_rel, .Some(kept_r1),
             )?
             assert proj_reused.reverified == 0u64 && proj_reused.objects.len() == proj_ref.objects.len()
             assert proj_reused.request.toolchain == v3_cc.version
@@ -2433,7 +2438,7 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
             let out_r2 = "$root/out-r2"
             let dyn_r2 = selection_try_dynamic_layer1(
                 mut cs, mut sel_r2,
-                SelectionDynamicCtx { c: contract, stream: no_stream, path: out_r2, host_cache: no_cache, start: 0, host_cache_access: .ReadOnly },
+                SelectionDynamicCtx { c: dev_contract_meta(contract), stream: no_stream, path: out_r2, host_cache: no_cache, start: 0, host_cache_access: .ReadOnly },
                 mut dir_r2, .None, l1.clone(), l1_idx.clone(),
             )?
             let .Declined { prepared: .Some(sp_r2), layer1: (rl2, rl2_idx), reused: .Some(kept_r2) } = move dyn_r2 else { return assert false }
@@ -2442,10 +2447,10 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
             assert try {
                 let _ = selection_project_cold(
                     mut cs, mut sel_r2,
-                    SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+                    SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
                     mut dir_r2,
                     .Some(SelectionPrepared { prep: poisoned_r2, checked_layer1: .Some(l1_digest) }),
-                    .None, .Some((rl2, rl2_idx)), .Some(kept_r2),
+                    .None, .Some((rl2, rl2_idx)), mut no_rel, .Some(kept_r2),
                 )?
                 false
             } catch {
@@ -2461,7 +2466,7 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
             let out_r3 = "$root/out-r3"
             let dyn_r3 = selection_try_dynamic_layer1(
                 mut cs, mut sel_r3,
-                SelectionDynamicCtx { c: contract, stream: no_stream, path: out_r3, host_cache: no_cache, start: 0, host_cache_access: .ReadOnly },
+                SelectionDynamicCtx { c: dev_contract_meta(contract), stream: no_stream, path: out_r3, host_cache: no_cache, start: 0, host_cache_access: .ReadOnly },
                 mut dir_r3, .None, l1.clone(), l1_idx.clone(),
             )?
             let .Declined { prepared: .Some(sp_r3), reused: .Some(kept_r3), .. } = move dyn_r3 else { return assert false }
@@ -2470,10 +2475,10 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
             assert try {
                 let _ = selection_project_cold(
                     mut cs, mut sel_r3,
-                    SelectionProjectEnv { c: contract, scc: scc, cc: v3_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+                    SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: v3_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
                     mut dir_r3,
                     .Some(SelectionPrepared { prep: poisoned_r3.clone(), checked_layer1: .Some(other_digest) }),
-                    .None, .Some((l1.clone(), other_idx)), .Some(kept_r3),
+                    .None, .Some((l1.clone(), other_idx)), mut no_rel, .Some(kept_r3),
                 )?
                 false
             } catch {
@@ -2492,10 +2497,10 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
             assert try {
                 let _ = selection_project_cold(
                     mut cs, mut sel_r4,
-                    SelectionProjectEnv { c: contract, scc: scc, cc: v3_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
+                    SelectionProjectEnv { c: dev_contract_meta(contract), scc: scc, cc: v3_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
                     mut dir_r4,
                     .Some(SelectionPrepared { prep: poisoned_r3, checked_layer1: .Some(l1_digest) }),
-                    .None, .Some((l1, l1_idx)), .Some(kept_r4),
+                    .None, .Some((l1, l1_idx)), mut no_rel, .Some(kept_r4),
                 )?
                 false
             } catch {
