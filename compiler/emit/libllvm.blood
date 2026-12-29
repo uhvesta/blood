@@ -516,7 +516,7 @@ priv fn libllvm_compile_units_tiered(l: Llvm, units: [EmittedUnit], unit_indices
     // The worker cap and the jobserver lease below share one RAM budget (1 GiB per worker), not
     // `llvm_jobs`'s 3 GiB clang-child budget, which idled two thirds of a small host's threads.
     let cpus: u64 = provide { std.os.Libc } { std.os.cpu_count() }
-    let job_limit: u64 = provide { std.os.Libc } { blood.drive_core.env_jobs() ?? blood.drive_core.ram_aware_jobs_default(cpus, blood.drive_core.host_ram_gib(), LIBLLVM_JOBSERVER_GIB_PER_WORKER) }
+    let job_limit: u64 = provide { std.os.Libc } { blood.drive_core.libllvm_jobs(LIBLLVM_JOBSERVER_GIB_PER_WORKER) }
     let threads_limit: Option<u64> = provide { std.os.Libc } { blood.drive_core.parse_jobs_override(blood.drive_core.env_text("BLOOD_THREADS")) }
     // Keep `std.rt.fibers_active()` and `<= 1` checks ahead of `PoolTasks.carrier_limit()` so we
     // never start the pool on serial/fiber calls (and avoid `POOL_SLOTS` under fibers).
