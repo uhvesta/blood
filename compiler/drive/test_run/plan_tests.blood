@@ -7852,3 +7852,39 @@ test "K2 test checkout admits with LazySource and restores untouched pages via Q
         assert query_context(h_drift.sites, extra_val) is .None && h_drift.sites_restored
     }
 }
+
+test "k2_test_direct_host_cache_policy" {
+    provide { std.os.SystemLibc, std.sys.SystemFs } {
+        let dir = std.os.temp_dir(std.os.temp_root(), "k2-direct-hc")?
+        defer { std.os.remove_all(dir) ?? () }
+        let hc_dir = "$dir/objs"
+        blood.drive_core.ensure_cache_dir(hc_dir)?
+        let prev_oc = blood.drive_core.env_text("BLOOD_OBJ_CACHE")
+        let prev_cold = blood.drive_core.env_text("BLOOD_QUERY_V2_COLD")
+        defer {
+            if prev_oc == "" { bp_unsetenv("BLOOD_OBJ_CACHE") } else { blood.drive_core.host_setenv("BLOOD_OBJ_CACHE", prev_oc) }
+            if prev_cold == "" { bp_unsetenv("BLOOD_QUERY_V2_COLD") } else { blood.drive_core.host_setenv("BLOOD_QUERY_V2_COLD", prev_cold) }
+        }
+        blood.drive_core.host_setenv("BLOOD_OBJ_CACHE", hc_dir)
+        bp_unsetenv("BLOOD_QUERY_V2_COLD")
+
+        let base = kp_host()?
+        let (inc_hc, inc_access) = k2_test_direct_host_cache(base.clone(), false)
+        assert inc_hc == .Some(hc_dir.clone())
+        assert inc_access is .ReadWrite
+
+        let frozen_h = K2TestHost { frozen: true, ..base.clone() }
+        let (frz_hc, frz_access) = k2_test_direct_host_cache(frozen_h, false)
+        assert frz_hc == .Some(hc_dir.clone())
+        assert frz_access is .ReadOnly
+
+        let (cold_hc, cold_access) = k2_test_direct_host_cache(base.clone(), true)
+        assert cold_hc is .None
+        assert cold_access is .ReadOnly
+
+        let mode_cold_h = K2TestHost { mode: .Cold, ..base }
+        let (mc_hc, mc_access) = k2_test_direct_host_cache(mode_cold_h, false)
+        assert mc_hc == .Some(hc_dir)
+        assert mc_access is .ReadOnly
+    }
+}

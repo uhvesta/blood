@@ -411,8 +411,12 @@ fn k2_build_cohort_in_session(
         } else { false }
         let _ = blood.drive_core.advance_span(mut prof, mut phase, .Emit)
         let capture: NativeProofCapture = if env.cold { .Off } else { k2_verdicts_cohort_proof_capture(disk, h, env.native, native_route_for_backend(backend), eligible_ids.view_of(), eligible_tests.view_of(), env.picked_ids) }
+        let (host_cache, host_cache_access) = k2_test_direct_host_cache(h, env.cold)
+        let objs_lease = acquire_objs_read_lease(host_cache, host_cache_access)
+        defer release_objs_read_lease(move objs_lease)
+        let eff_host_cache = leased_host_cache(host_cache, host_cache_access, objs_lease)
         let direct_release = blood.emit.DevSessionRelease { allow: can_release && !(backend is .X64) }
-        let assembled = try qv2_host_batch_image_with_release(mut cs, mut disk, h.identity, move batch, .Test, env.native, sources, dev_cache, dest, Option<blood.emit.DevBackend>.Some(backend), "cohort:${env.key.pkg}", capture, mut direct_release)
+        let assembled = try qv2_host_batch_image_with_release(mut cs, mut disk, h.identity, move batch, .Test, env.native, sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), "cohort:${env.key.pkg}", capture, mut direct_release)
         if direct_release.released { session_state = .Released }
         let emit_ns = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
         if emit_ns > 0 && k2_wants_slow_items(prof) {
