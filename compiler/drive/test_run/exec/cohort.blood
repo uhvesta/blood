@@ -454,7 +454,8 @@ fn k2_build_cohort_in_session(
                     k2_release_session_for_emit(mut cs)
                     session_state = .Released
                 }
-                return K2PreparedCohort { artifact: .Image(done, env.native.to_owned()), cases: move direct_cases }
+                let trimmed = blood.emit.dev_image_trim_for_exec(move done)
+                return K2PreparedCohort { artifact: .Image(trimmed, env.native.to_owned()), cases: move direct_cases }
             }
             .Ok((.None, link_obs)) => {
                 k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, env.native, link_obs)

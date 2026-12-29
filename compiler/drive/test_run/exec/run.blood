@@ -23,7 +23,7 @@ priv fn k2_resolve_direct_step(disk: blood.drive_core.Disk, h: K2TestHost, remem
 }
 
 priv fn k2_accept_assembled(policy: blood.runner.TestPolicy, move assembled: Option<blood.emit.DevImage>, move native: blood.emit.NativeLinkSpec) -> Option<(blood.emit.DevImage, blood.emit.NativeLinkSpec)> fails { HostRefusal } {
-    if move assembled is .Some(done) { return .Some((done, native)) }
+    if move assembled is .Some(done) { return .Some((blood.emit.dev_image_trim_for_exec(move done), native)) }
     if blood.runner.native_decline_refusal(policy, "the direct native backend declined") is .Some(text) { fail HostRefusal { text } }
     .None
 }
