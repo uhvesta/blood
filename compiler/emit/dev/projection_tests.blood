@@ -339,3 +339,43 @@ test "dev_image_trim_for_exec clears arm64 function table while preserving execu
     assert out.inode == 42u64
     assert out.modified == 99i64
 }
+
+test "dev_split_work_batches preserves forward input order across bounded batches" {
+    let empty: Vec<DevWork> = []
+    assert dev_split_work_batches(move empty, 4u64).len() == 0u64
+
+    let single = make_declined_projection_work(3u64)?
+    let single_batches = dev_split_work_batches(move single, 4u64)
+    assert single_batches.len() == 1u64
+    assert single_batches[0].len() == 3u64
+
+    let work = make_declined_projection_work(7u64)?
+    let batches = dev_split_work_batches(move work, 3u64)
+    assert batches.len() == 3u64
+    let sizes: Vec<u64> = []
+    let owners: Vec<str> = []
+    while batches.len() > 0u64 {
+        let batch = batches.pop() ?? break
+        sizes.push(batch.len())
+        for w in move batch { owners.push(w.owner) }
+    }
+    assert sizes == [3u64, 3u64, 1u64]
+    assert owners == ["t.proj_0", "t.proj_1", "t.proj_2", "t.proj_3", "t.proj_4", "t.proj_5", "t.proj_6"]
+}
+
+test "dev_checked_closure moves linked module without cloning" {
+    let forbidden_clone = ["let", "m", "=", "linked", ".", "wire", ".", "module"]
+    let move_module = ["let", "m", "=", "move", "wire", ".", "module"]
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let path = "${emit_dev_repo_root()}/compiler/emit/dev/projection.blood"
+        let text = std.sys.Fs.read_text(path)?
+        let tokens = blood.parse_lex(text)?
+        let view = tokens.view_of()
+        let saw_move_module = false
+        for i in 0..view.len() {
+            assert !tokens_match_texts(view, i, forbidden_clone)
+            if tokens_match_texts(view, i, move_module) { saw_move_module = true }
+        }
+        assert saw_move_module
+    }
+}
