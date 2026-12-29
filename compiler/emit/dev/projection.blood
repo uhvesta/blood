@@ -1101,7 +1101,7 @@ priv fn dev_prepare_selection_with_release(mut cs: blood.query.QuerySession, mut
 /// Partition once with the standalone dummy `CcIdentity` and test standalone eligibility.
 /// On decline, returns the lowered `(ctx, inp, units)` so `selection_cold` can reuse them
 /// whenever the real provider `CcIdentity` shares the same CPU/SIMD codegen attributes.
-priv fn dev_try_standalone_prepared(prep: DevPreparedSelection, selection: DevSelection, scc: CcIdentity, host_cache: Option<str>, host_cache_access: HostCacheAccess, base_dir: DevDirectory, start: u64) -> DevStandaloneAttempt needs { std.os.Libc } fails { EmitFault, blood.dev.Fallback } {
+priv fn dev_try_standalone_prepared(mut prep: DevPreparedSelection, selection: DevSelection, scc: CcIdentity, host_cache: Option<str>, host_cache_access: HostCacheAccess, base_dir: DevDirectory, start: u64) -> DevStandaloneAttempt needs { std.os.Libc } fails { EmitFault, blood.dev.Fallback } {
     let (_, inp, _, _) = emit_build_direct_input(
         prep.prog.clone(), selection.contract.purpose, selection.contract.clang, scc,
         selection.contract.cache, selection.contract.emitter, selection.contract.jobs, host_cache,

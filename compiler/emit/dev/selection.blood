@@ -616,7 +616,7 @@ priv fn selection_try_standalone(
     }
     let attempt = try {
         dev_try_standalone_prepared(
-            prep, selection, env.scc, env.host_cache, env.host_cache_access, dir, env.start,
+            mut prep, selection, env.scc, env.host_cache, env.host_cache_access, dir, env.start,
         )?
     } catch {
         blood.dev.Fallback { reason } => fail DevColdDecline { kind: .Transient, reason }
