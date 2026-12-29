@@ -3440,6 +3440,7 @@ test "std proof lease rejects absent or changed FileId and cleanup keeps aliased
     }
 }
 
+@derive(Copy)
 priv struct SeedCalleesStage {}
 
 impl blood_core.Stage<WaveRecorder> for SeedCalleesStage {
