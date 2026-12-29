@@ -888,6 +888,7 @@ priv fn selection_project_cold(
     move prepared: Option<SelectionPrepared>,
     move reused: Option<(DirectWorkerCtx, DirectEmitInput, DevUnits, u64, u64)>,
     move layer1_opt: Option<(ResolvedLayer1, Layer1Index)>,
+    mut release: DevSessionRelease,
     move dyn_reused: Option<SelectionDynamicReused> = .None,
 ) -> (DevRoots, DevProjection)
     needs { std.os.Libc, std.sys.Fs } fails { EmitFault, DevColdDecline } {
@@ -995,7 +996,7 @@ priv fn selection_project_cold(
             }
             (roots, proj)
         }
-        .None => dev_select_projection_layer1(mut cs, mut selection, env.cc, mut dir, env.start, env.host_cache, env.host_cache_access, layer1_opt)?
+        .None => dev_select_projection_layer1(mut cs, mut selection, env.cc, mut dir, env.start, env.host_cache, env.host_cache_access, layer1_opt, mut release)?
     }
 }
 
@@ -1113,6 +1114,7 @@ priv fn selection_cold(
     start: u64,
     strict: bool,
     mut decline_pin: SelectionDeclinePin,
+    mut release: DevSessionRelease,
 ) -> DevPublished
     needs { std.os.Libc, std.sys.Fs, DevProviderProbe } fails { EmitFault, DevColdDecline } {
     let c = selection.contract.clone()
@@ -1167,7 +1169,7 @@ priv fn selection_cold(
     let (roots, projection) = selection_project_cold(
         mut cs, mut selection,
         SelectionProjectEnv { c, scc, cc, host_cache, host_cache_access, start },
-        mut dir, move prepared, move reused, move layer1_opt, move dyn_reused,
+        mut dir, move prepared, move reused, move layer1_opt, mut release, move dyn_reused,
     )?
     if c.backend is .X64 {
         return try {
@@ -1304,7 +1306,7 @@ priv fn dev_image_contract(cs: blood.query.QuerySession, move target: DevTarget,
     }
 }
 
-priv fn dev_image_for(mut cs: blood.query.QuerySession, move contract: DevContract, single_rows: Vec<blood.query.DevRow>, stream: Option<DevStream>, opts: ConductBuildOptions, path: str, sources: Map<blood.link.UnitId, compiler.UnitSource>, move package: DevPackage, start: u64, strict: bool) -> Option<DevPublished> needs { std.os.Libc, std.sys.Fs, DevProviderProbe } fails { EmitFault } {
+priv fn dev_image_for(mut cs: blood.query.QuerySession, move contract: DevContract, single_rows: Vec<blood.query.DevRow>, stream: Option<DevStream>, opts: ConductBuildOptions, path: str, sources: Map<blood.link.UnitId, compiler.UnitSource>, move package: DevPackage, start: u64, strict: bool, mut release: DevSessionRelease) -> Option<DevPublished> needs { std.os.Libc, std.sys.Fs, DevProviderProbe } fails { EmitFault } {
     if contract.backend is .Arm64 && !package.proved {
         return selection_decline_published("unprovable package link inputs", strict)?
     }
@@ -1343,10 +1345,12 @@ priv fn dev_image_for(mut cs: blood.query.QuerySession, move contract: DevContra
     let selection = DevSelection { contract, rows, sources: sources.clone() }
     let decline_pin = SelectionDeclinePin {}
     try {
-        .Some(selection_cold(
+        let published = selection_cold(
             mut cs, mut selection, stream, path, move package,
-            opts.host_cache, opts.host_cache_access, start, strict, mut decline_pin,
-        )?)
+            opts.host_cache, opts.host_cache_access, start, strict, mut decline_pin, mut release,
+        )?
+        release.fallback_closed = .None
+        .Some(published)
     } catch {
         DevColdDecline { kind, reason } => {
             if cache_decline {
@@ -1370,12 +1374,20 @@ pub fn dev_selection_image(mut cs: blood.query.QuerySession, product: blood_core
     let .Some(backend) = dev_image_backend(purpose, link.request.target, opts, strict)? else { return .None }
     let stream = dev_stream_for(product, purpose, opts, identity.emitter, identity.image, path, true)
     let contract = dev_image_contract(cs, .Single(product), backend, purpose, opts, identity, selection_provider(link))
-    dev_image_for(mut cs, move contract, link.units, stream, opts, path, sources, move package, start, strict)?
+    let no_release = DevSessionRelease {}
+    dev_image_for(mut cs, move contract, link.units, stream, opts, path, sources, move package, start, strict, mut no_release)?
 }
 
 /// Assemble or patch one direct native image for a canonical `SelectedTestBatch`, keyed by the
 /// batch's full sorted product list rather than a filtered subset.
 pub fn dev_selection_batch_image(mut cs: blood.query.QuerySession, move batch: blood.query.SelectedTestBatch, purpose: blood.drive_core.EmitPurpose, opts: ConductBuildOptions, identity: BinaryIdentity, path: str, sources: Map<blood.link.UnitId, compiler.UnitSource>, move package: DevPackage) -> Option<DevImage> needs { std.os.Libc, std.sys.Fs } fails { EmitFault } {
+    let no_release = DevSessionRelease {}
+    dev_selection_batch_image_with_release(mut cs, move batch, purpose, opts, identity, path, sources, move package, mut no_release)?
+}
+
+/// Like [[dev_selection_batch_image]], with an optional `DevSessionRelease` hook so callers
+/// whose `QuerySession` is no longer needed can drop the query heap before cold lowering.
+pub fn dev_selection_batch_image_with_release(mut cs: blood.query.QuerySession, move batch: blood.query.SelectedTestBatch, purpose: blood.drive_core.EmitPurpose, opts: ConductBuildOptions, identity: BinaryIdentity, path: str, sources: Map<blood.link.UnitId, compiler.UnitSource>, move package: DevPackage, mut release: DevSessionRelease) -> Option<DevImage> needs { std.os.Libc, std.sys.Fs } fails { EmitFault } {
     if batch.products.len() == 0 || !(batch.link.request.roots is .Tests { tests } && tests.len() == batch.products.len()) {
         return selection_decline("invalid test batch", dev_strict(opts.strict))?
     }
@@ -1387,7 +1399,7 @@ pub fn dev_selection_batch_image(mut cs: blood.query.QuerySession, move batch: b
         let provider = selection_provider(batch.link)
         let contract = dev_image_contract(cs, .Batch(batch), backend, purpose, opts, identity, provider)
         let empty_rows: Vec<blood.query.DevRow> = []
-        match dev_image_for(mut cs, move contract, empty_rows, stream, opts, path, sources, move package, start, strict)? {
+        match dev_image_for(mut cs, move contract, empty_rows, stream, opts, path, sources, move package, start, strict, mut release)? {
             .Some(pub_img) => .Some(pub_img.image)
             .None => .None
         }

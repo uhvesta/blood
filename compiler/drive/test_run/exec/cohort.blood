@@ -382,6 +382,8 @@ fn k2_build_cohort_in_session(
     }
     if !has_pick || eligible_ids.len() <= 1 { return K2PreparedCohort.singleton() }
     let direct_sources: Option<Map<blood.link.UnitId, compiler.UnitSource>> = .None
+    let direct_fallback_closed: Option<blood.query.ClosedBundle> = .None
+    let can_release = env.session_lifetime is .ReleaseBeforeEmit && k2_all_remaining_eligible(env.pick_ids, env.pick_pos, eligible_ids)
     if env.key.lane is .Direct(backend) {
         let .Some(batch) = (try cs.selected_test_batch(env.prod, eligible_ids)).ok() else {
             return K2PreparedCohort.singleton()
@@ -408,7 +410,9 @@ fn k2_build_cohort_in_session(
         } else { false }
         let _ = blood.drive_core.advance_span(mut prof, mut phase, .Emit)
         let capture: NativeProofCapture = if env.cold { .Off } else { k2_verdicts_cohort_proof_capture(disk, h, env.native, native_route_for_backend(backend), eligible_ids.view_of(), eligible_tests.view_of(), env.picked_ids) }
-        let assembled = try qv2_host_batch_image(mut cs, mut disk, h.identity, move batch, .Test, env.native, sources, dev_cache, dest, Option<blood.emit.DevBackend>.Some(backend), "cohort:${env.key.pkg}", capture)
+        let direct_release = blood.emit.DevSessionRelease { allow: can_release }
+        let assembled = try qv2_host_batch_image_with_release(mut cs, mut disk, h.identity, move batch, .Test, env.native, sources, dev_cache, dest, Option<blood.emit.DevBackend>.Some(backend), "cohort:${env.key.pkg}", capture, mut direct_release)
+        if direct_release.released { session_state = .Released }
         let emit_ns = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
         if emit_ns > 0 && k2_wants_slow_items(prof) {
             let a0 = std.perf.heap_allocs()
@@ -426,12 +430,18 @@ fn k2_build_cohort_in_session(
                     k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, env.native, .Missing)
                 }
                 k2_verdicts_record_observed_native_cohort(mut h.verdicts, env.native, eligible_ids.view_of(), move link_obs)
+                if can_release && session_state is .Active {
+                    let _ = blood.drive_core.advance_span(mut prof, mut phase, .ReleaseForEmit)
+                    k2_release_session_for_emit(mut cs)
+                    session_state = .Released
+                }
                 return K2PreparedCohort { artifact: .Image(done, env.native.to_owned()), cases: move direct_cases }
             }
             .Ok((.None, link_obs)) => {
                 k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, env.native, link_obs)
                 if h.policy.strict || h.policy.jit { return K2PreparedCohort.singleton() }
                 direct_sources = .Some(sources)
+                direct_fallback_closed = move direct_release.fallback_closed
             }
             .Err(_) => {
                 k2_verdicts_invalidate_native_routes(mut h.verdicts, env.native, .Declined)
@@ -440,11 +450,17 @@ fn k2_build_cohort_in_session(
         }
     }
     if !k2_live(env.owner, env.pin) { return K2PreparedCohort.singleton() }
-    let .Some(batch) = (try cs.selected_test_batch(env.prod, eligible_ids)).ok() else {
-        return K2PreparedCohort.singleton()
-    }
-    let .Some(closed) = (try cs.closed_test_batch(batch)).ok() else {
-        return K2PreparedCohort.singleton()
+    let (batch_opt, closed): (Option<blood.query.SelectedTestBatch>, blood.query.ClosedBundle) = match move direct_fallback_closed {
+        .Some(pre_closed) => (.None, pre_closed)
+        .None => {
+            let .Some(batch) = (try cs.selected_test_batch(env.prod, eligible_ids)).ok() else {
+                return K2PreparedCohort.singleton()
+            }
+            let .Some(c) = (try cs.closed_test_batch(batch)).ok() else {
+                return K2PreparedCohort.singleton()
+            }
+            (.Some(batch), c)
+        }
     }
     if closed.const_trap is .Trapped { return K2PreparedCohort.singleton() }
     let .Some(bundle_idx) = blood.runner.ValidatedCohortIndex.from_bundle(closed) else {
@@ -465,16 +481,21 @@ fn k2_build_cohort_in_session(
     let bin = "$dir/${blood.drive_core.runner_bin_name("cohort", h.target)}"
     let sources = match move direct_sources {
         .Some(s) => s
-        .None => k2_collect_unit_sources(mut disk, env.owner, env.pin, mut h, batch.link.units)
+        .None => match batch_opt {
+            .Some(b) => k2_collect_unit_sources(mut disk, env.owner, env.pin, mut h, b.link.units)
+            .None => Map.new()
+        }
     }
-    if !k2_record_cohort_release_dbg(mut cs, env.prod, env.picked_ids, eligible_ids.view_of(), batch.link, closed, rep, mut h.release_dbg) {
-        return K2PreparedCohort.singleton()
+    if batch_opt is .Some(b) {
+        if !k2_record_cohort_release_dbg(mut cs, env.prod, env.picked_ids, eligible_ids.view_of(), b.link, closed, rep, mut h.release_dbg) {
+            return K2PreparedCohort.singleton()
+        }
+        // `batch` is never read again after recording release-dbg metadata; release its link inputs
+        // and products before emit even when another cohort keeps `cs` alive.
+        b.products = []
+        k2_clear_link_inputs(mut b.link)
     }
-    // `batch` is never read again after recording release-dbg metadata; release its link inputs
-    // and products before emit even when another cohort keeps `cs` alive.
-    batch.products = []
-    k2_clear_link_inputs(mut batch.link)
-    if env.session_lifetime is .ReleaseBeforeEmit && k2_all_remaining_eligible(env.pick_ids, env.pick_pos, eligible_ids) {
+    if can_release && session_state is .Active {
         let _ = blood.drive_core.advance_span(mut prof, mut phase, .ReleaseForEmit)
         k2_release_session_for_emit(mut cs)
         session_state = .Released
