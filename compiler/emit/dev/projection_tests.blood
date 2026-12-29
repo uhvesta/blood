@@ -277,6 +277,34 @@ test "compiler/emit/dev non-test sources never clone selection.contract" {
     }
 }
 
+test "dev_cold moves request.source without cloning and dev_finish_provider_with moves units.objects" {
+    let forbidden_req_source = ["let", "source", "=", "request", ".", "source"]
+    let move_units_objects = ["objects", ":", "move", "units", ".", "objects"]
+    let move_units_edges = ["=", "move", "units", ".", "edges"]
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = "${emit_dev_repo_root()}/compiler/emit/dev"
+
+        let pub_text = std.sys.Fs.read_text("$dir/publication.blood")?
+        let pub_tokens = blood.parse_lex(pub_text)?
+        let pub_view = pub_tokens.view_of()
+        for i in 0..pub_view.len() {
+            assert !tokens_match_texts(pub_view, i, forbidden_req_source)
+        }
+
+        let proj_text = std.sys.Fs.read_text("$dir/projection.blood")?
+        let proj_tokens = blood.parse_lex(proj_text)?
+        let proj_view = proj_tokens.view_of()
+        let saw_move_objects: u64 = 0u64
+        let saw_move_edges = false
+        for i in 0..proj_view.len() {
+            if tokens_match_texts(proj_view, i, move_units_objects) { saw_move_objects += 1u64 }
+            if tokens_match_texts(proj_view, i, move_units_edges) { saw_move_edges = true }
+        }
+        assert saw_move_objects == 3u64
+        assert saw_move_edges
+    }
+}
+
 test "dev_image_trim_for_exec clears arm64 function table while preserving execution metadata" {
     let fns = Map.new<str, blood.dev_arm64.Symbol>()
     fns.insert("_test_fn", blood.dev_arm64.Symbol {

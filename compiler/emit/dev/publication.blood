@@ -10,7 +10,7 @@ priv fn dev_arm64_error(err: blood.dev.BackendFault) -> EmitFault {
 /// Hold dev_lock for this stream. Return the published image for dev_commit;
 /// a decline does not create an index or disturb the previous receipt.
 pub fn dev_cold(move plan: DevPlan, path: str, move request: DevCold, planner_stamp: blood.Hash) -> Option<DevIndex<DevEmpty>> needs { std.os.Libc } fails { EmitFault, blood.dev.BackendFault } {
-    let source = request.source
+    let DevCold { source, emitter, cache, clang, toolchain: tc, workers, native_pin } = move request
     if !(compiler.target_from_triple(source.rt.target) is .Some(.Aarch64MacOs)) { return .None }
     let (units, directory) = match move plan {
         .Projected { objects, directory } => (objects, directory)
@@ -19,17 +19,18 @@ pub fn dev_cold(move plan: DevPlan, path: str, move request: DevCold, planner_st
             let dir = DevDirectory { provider: graph.provider_stamp }
             let (staged, bodies) = dev_stage_units(move inputs, graph, dir, Map.new<str, ()>(), true)? ?? return .None
             dir.bodies = bodies
-            source.edges = staged.edges
-            let glue = dev_render_glue(mut source.helpers, move staged.pool, source.rt.target, request.emitter)?
+            source.edges = move staged.edges
+            let glue = dev_render_glue(mut source.helpers, move staged.pool, source.rt.target, emitter)?
             for g in glue { dir.glue.insert_str_view(g.sym, g.def) }
-            (staged.objects, dir)
+            (move staged.objects, dir)
         }
     }
-    let toolchain = dev_arm64_capture_toolchain(request.clang, request.toolchain)?
+    let toolchain = dev_arm64_capture_toolchain(clang, tc)?
     if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     let provider = blood.dev_arm64.provision(
-        request.cache, move source, request.clang, toolchain, request.workers, request.native_pin,
+        cache, move source, clang, toolchain, workers, native_pin,
     )?
+    if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     let image = blood.dev_arm64.publish_objects(units, provider, path)?
     .Some(DevIndex { image, directory, version: DevVersion { planner_stamp }, state: DevEmpty {} })
 }
