@@ -439,16 +439,35 @@ priv fn efficient_flag(args: Vec<str>) -> bool {
     false
 }
 
+/// macOS `libmalloc` environment overrides to apply on `--efficient` re-exec when unset by the
+/// caller:
+/// - `MallocLargeCache=0`: return freed large blocks to the OS immediately.
+/// - `MallocSpaceEfficient=1`: enable space-efficient allocation (disables medium/bloat caches).
+/// - `MallocMaxMagazines=<EFFICIENT_MAX_JOBS>`: cap per-CPU `Malloc Small`/`Tiny` magazines to
+///   reduce cross-magazine fragmentation and empty magazines under multi-threaded churn.
+pub fn efficient_macos_malloc_env(large_cache: str, space_efficient: str, max_magazines: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if large_cache == "" { out.push(("MallocLargeCache", "0")) }
+    if space_efficient == "" { out.push(("MallocSpaceEfficient", "1")) }
+    if max_magazines == "" { out.push(("MallocMaxMagazines", "${EFFICIENT_MAX_JOBS}")) }
+    out
+}
+
 /// Turns `--efficient` into `BLOOD_EFFICIENT=1`, which child processes and the daemon key see. In
-/// that mode on macOS the process replaces itself once with `MallocLargeCache=0` set, since libmalloc
-/// reads it only at start: freed large blocks then go back to the system (about 18% less peak memory
-/// on a cold check of a large workspace, for more system time). `.None` continues in this process.
+/// that mode on macOS the process replaces itself once with `MallocLargeCache=0`,
+/// `MallocSpaceEfficient=1`, and `MallocMaxMagazines=4` set (for any not already set by the
+/// caller), since libmalloc reads them only at process start. `.None` continues in this process.
 pub fn efficient_reexec(args: Vec<str>) -> Option<u8> needs { std.os.Libc } {
     if efficient_flag(args) { host_setenv("BLOOD_EFFICIENT", "1") }
     if !efficient_mode() || std.os.linux() || (std.os.target() is .Windows) || (std.os.target() is .Wasm) { return .None }
-    if env_text("MallocLargeCache") != "" { return .None }
+    let missing = efficient_macos_malloc_env(
+        env_text("MallocLargeCache"),
+        env_text("MallocSpaceEfficient"),
+        env_text("MallocMaxMagazines"),
+    )
+    if missing.len() == 0u64 { return .None }
     let .Some(exe) = self_image_path() else { return .None }
-    host_setenv("MallocLargeCache", "0")
+    for pair in missing { host_setenv(pair.0, pair.1) }
     let env = provide { std.sys.SystemEnv } { std.sys.Env.snapshot() }
     .Some(host_exec_replace(exe, args, env))
 }
