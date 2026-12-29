@@ -160,3 +160,18 @@ test "libllvm_jobs_for caps default workers in efficient mode and honors explici
         assert libllvm_jobs(1u64) == 9u64
     }
 }
+
+test "efficient_macos_malloc_env fills unset libmalloc knobs and respects explicit overrides" {
+    let all = efficient_macos_malloc_env("", "", "")
+    assert all.len() == 3u64
+    assert all[0u64].0 == "MallocLargeCache" && all[0u64].1 == "0"
+    assert all[1u64].0 == "MallocSpaceEfficient" && all[1u64].1 == "1"
+    assert all[2u64].0 == "MallocMaxMagazines" && all[2u64].1 == "${EFFICIENT_MAX_JOBS}"
+
+    let none = efficient_macos_malloc_env("0", "1", "4")
+    assert none.len() == 0u64
+
+    let partial = efficient_macos_malloc_env("1", "", "8")
+    assert partial.len() == 1u64
+    assert partial[0u64].0 == "MallocSpaceEfficient" && partial[0u64].1 == "1"
+}
