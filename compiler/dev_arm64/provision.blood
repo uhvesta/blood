@@ -782,7 +782,7 @@ pub fn probe_pre_ir(cache: str, pre_ir_hash: str) -> Option<(Provisioned, Vec<u8
     let alias: PreIrAlias = read_packet_at(pre_ir_dir, pre_ir_hash) ?? return .None
     if alias.pre_ir_hash != pre_ir_hash || !is_hex_64(alias.runtime_hash) { return .None }
     if !ready_provider_at(root_dir, alias.runtime_hash, alias.exports) { return .None }
-    let root = provide { std.sys.Host } { try { .Some(std.sys.Fs.resolve(leaf)?) } catch { std.sys.IoError { .. } => .None } } ?? return .None
+    let root = provide { std.sys.Host } { try { Option<str>.Some(std.sys.Fs.resolve(leaf)?) } catch { std.sys.IoError { .. } => Option<str>.None } } ?? return .None
     .Some((Provisioned { dir: "$root/${alias.runtime_hash}", exports: alias.exports }, alias.meta))
 }
 

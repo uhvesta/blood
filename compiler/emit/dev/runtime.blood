@@ -328,19 +328,19 @@ priv fn dev_provider_pre_ir_key(
     dev_pre_ir_pack(mut key, mut buf, type_keys.len())
     for k in type_keys {
         dev_pre_ir_pack(mut key, mut buf, k)
-        dev_pre_ir_pack(mut key, mut buf, pool.types.get(k))
+        dev_pre_ir_pack(mut key, mut buf, pool.types.get_cloned(k))
     }
     let decl_keys = compiler.sorted_text(pool.decls.keys_view())
     dev_pre_ir_pack(mut key, mut buf, decl_keys.len())
     for k in decl_keys {
         dev_pre_ir_pack(mut key, mut buf, k)
-        dev_pre_ir_pack(mut key, mut buf, pool.decls.get(k))
+        dev_pre_ir_pack(mut key, mut buf, pool.decls.get_cloned(k))
     }
     let attr_keys = compiler.sorted_text(pool.attrs.keys_view())
     dev_pre_ir_pack(mut key, mut buf, attr_keys.len())
     for k in attr_keys {
         dev_pre_ir_pack(mut key, mut buf, k)
-        dev_pre_ir_pack(mut key, mut buf, pool.attrs.get(k))
+        dev_pre_ir_pack(mut key, mut buf, pool.attrs.get_cloned(k))
     }
 
     .Some(std.enc.hex_32(key.finish()))
