@@ -4099,7 +4099,7 @@ fn ReadyFrontier.wake(mut f: ReadyFrontier, wave: Wave) fails { QueryFault } {
             if f.todo[i].kind is .Dropped { fail QueryFault.Invalid }
             let p = f.index.keys_view()[i]
             if dep_refused && !wave.selection { f.refusal.add_dep(p, dep) }
-            if f.todo[i].kind is .Demanded && p.phase is .Link && dep.phase is .Instance && wave.issues.len() == 0 &&
+            if f.todo[i].kind is .Demanded && p.phase is .Link | .Bake && dep.phase is .Instance && wave.issues.len() == 0 &&
                 f.following.contains(CallEdge { link: i, callee: n }) {
                 f.children(wave, i, dep)
             }

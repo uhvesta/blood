@@ -491,6 +491,7 @@ fn close_walk_baking<R: blood_core.Reads + FrontReads>(
     id: blood_core.DefId,
     target: CloseTarget,
 ) -> CloseCone fails { blood_core.ReadFault, InstLimit } {
+    FrontReads.follow_calls(mut ctx, INST_BUDGET)
     close_walk_from(mut ctx, [id], target, .Some(id), .None, .None)?
 }
 
