@@ -2718,7 +2718,7 @@ struct CohortGroupEval {
     rows: Vec<TestManifestRow>
 }
 
-priv fn cohort_eval_group<R: blood_core.Reads>(mut ctx: R, g_ids: Vec<blood_core.DefId>, g_lins: Vec<blood.ingest.Lineage>, units: Vec<DevRow>, summaries: Map<CloseNode, UnitSummary>, proc_ids: Set<blood.link.UnitId>, plans: Map<blood_core.DefId, TestCasePlan>, target: CloseTarget, gid: u32, g_split_rt: Vec<Vec<(u64, blood_core.DefId)>>, prop_runtime: Vec<RuntimeRoot> = [], test_uses_prop: Vec<bool> = []) -> CohortGroupEval fails { blood_core.ReadFault } {
+priv fn cohort_eval_group<R: blood_core.Reads>(mut ctx: R, g_ids: Vec<blood_core.DefId>, g_lins: Vec<blood.ingest.Lineage>, units: Vec<DevRow>, move summaries: Map<CloseNode, UnitSummary>, proc_ids: Set<blood.link.UnitId>, plans: Map<blood_core.DefId, TestCasePlan>, target: CloseTarget, gid: u32, g_split_rt: Vec<Vec<(u64, blood_core.DefId)>>, prop_runtime: Vec<RuntimeRoot> = [], test_uses_prop: Vec<bool> = []) -> CohortGroupEval fails { blood_core.ReadFault } {
     let roots = RootSpec.Tests { tests: g_lins.clone() }
     let (cone_graph, raw_cones) = close_cold_walk(roots, target.triple, summaries, Map.new())
     if cone_graph.len() == 0 || raw_cones.len() != g_ids.len() || g_split_rt.len() != g_ids.len() { fail blood_core.ReadFault.Inconsistent }
@@ -2763,6 +2763,12 @@ priv fn cohort_eval_group<R: blood_core.Reads>(mut ctx: R, g_ids: Vec<blood_core
         for ri in 0..all_rt_nodes.len() {
             if cone_nodes.contains(all_rt_nodes[ri]) { let _ = rt_in_cone.insert(ri) }
         }
+        let saved_rt: Vec<(CloseNode, UnitSummary)> = Vec.with_capacity(all_rt_nodes.len())
+        for node in all_rt_nodes {
+            if summaries.get_cloned(node) is .Some(orig) {
+                saved_rt.push((node, move orig))
+            }
+        }
         for k in 0..g_lins.len() {
             if g_split_rt[k].len() == 0 { continue }
             let maybe_hit = false
@@ -2776,13 +2782,15 @@ priv fn cohort_eval_group<R: blood_core.Reads>(mut ctx: R, g_ids: Vec<blood_core
                 if k_reach.contains(all_rt_nodes[ri]) { break true }
             } else { false }
             if !hit { continue }
-            let k_sum = summaries.clone()
             let by_rt: Vec<Vec<blood_core.DefId>> = [Vec.new<blood_core.DefId>() for _ in 0..all_rt_nodes.len()]
             for (ri, id) in g_split_rt[k] {
                 by_rt[ri].push(id)
             }
-            close_apply_rt_summaries(mut k_sum, eff_target, by_rt)
-            let (k_graph, k_cones) = close_cold_walk(RootSpec.Tests { tests: [lin] }, target.triple, k_sum, Map.new())
+            close_apply_rt_summaries(mut summaries, eff_target, by_rt)
+            let (k_graph, k_cones) = close_cold_walk(RootSpec.Tests { tests: [lin] }, target.triple, summaries, Map.new())
+            for (node, orig) in saved_rt {
+                summaries.insert(node, orig.clone())
+            }
             if k_graph.len() == 0 || k_cones.len() != 1 { fail blood_core.ReadFault.Inconsistent }
             raw_cones[k] = k_cones[0]
             let k_procs = close_test_process(k_graph, proc_ids, [lin])
@@ -2792,19 +2800,6 @@ priv fn cohort_eval_group<R: blood_core.Reads>(mut ctx: R, g_ids: Vec<blood_core
             if k_eb.len() != 1 { fail blood_core.ReadFault.Inconsistent }
             engine_bounds[k] = k_eb[0]
         }
-    }
-    let graph = if !has_split { move cone_graph } else {
-        let g_sum = summaries.clone()
-        for k in 0..g_lins.len() {
-            if g_split_rt[k].len() == 0 { continue }
-            let ids: Vec<blood_core.DefId> = []
-            for (_, sid) in g_split_rt[k] {
-                ids.push(sid)
-            }
-            summary_add_concrete(mut g_sum, .Member { def: g_lins[k] }, ids)
-        }
-        let seeds: Vec<CloseNode> = [.Member { def: lin } for lin in g_lins]
-        close_graph_owned(seeds, move g_sum)
     }
     let rt_reach = close_reach(rt_nodes, summaries)
     let rt_keys: Vec<(blood.link.UnitId, blood.Hash)> = Vec.with_capacity(rt_reach.len())
@@ -2870,6 +2865,18 @@ priv fn cohort_eval_group<R: blood_core.Reads>(mut ctx: R, g_ids: Vec<blood_core
         cones.push(cone)
         cases.push(TestCasePlanRow { test_def: lin, plan: plan.clone() })
         rows.push(TestManifestRow { test_def: lin, cone, plan, process: procs[k], counted_group: gid })
+    }
+    let graph = if !has_split { move cone_graph } else {
+        for k in 0..g_lins.len() {
+            if g_split_rt[k].len() == 0 { continue }
+            let ids: Vec<blood_core.DefId> = []
+            for (_, sid) in g_split_rt[k] {
+                ids.push(sid)
+            }
+            summary_add_concrete(mut summaries, .Member { def: g_lins[k] }, ids)
+        }
+        let seeds: Vec<CloseNode> = [.Member { def: lin } for lin in g_lins]
+        close_graph_owned(seeds, move summaries)
     }
     CohortGroupEval { graph, cones, cases, rt_ids, prop_rt_ids, rows }
 }
@@ -3459,7 +3466,7 @@ priv fn stage_link_group<R: blood_core.Reads + FrontReads>(mut ctx: R, product: 
         cohort_sort_units(mut units)
         let (native_roots, native_set) = close_native_unit_ids(native_cb_ids, native_cb_all, summaries, units.view_of(), .WithClosure)?
         let use_props: Vec<bool> = match rt_scope { .Some(sc) => sc.group_uses_extra.clone(), .None => [] }
-        let eval = cohort_eval_group(mut ctx, roster, lins, units, summaries, proc_ids, plans, target, 0, split_rt_extra, prop_runtime.clone(), use_props)?
+        let eval = cohort_eval_group(mut ctx, roster, lins, units, move summaries, proc_ids, plans, target, 0, split_rt_extra, prop_runtime.clone(), use_props)?
         let runtime: Vec<blood.link.UnitId> = [row.id for row in units if eval.rt_ids.contains(row.id)]
         let native_units: Vec<blood.link.UnitId> = if native_set.is_empty() { [] } else { [row.id for row in units if native_set.contains(row.id)] }
         let prop_runtime_units: Vec<blood.link.UnitId> = [row.id for row in units if eval.prop_rt_ids.contains(row.id) && !eval.rt_ids.contains(row.id)]
@@ -3684,7 +3691,12 @@ priv fn stage_link_group<R: blood_core.Reads + FrontReads>(mut ctx: R, product: 
             g_split_rt.push(std.mem.replace<Vec<(u64, blood_core.DefId)>>(mut split_rt_extra[ti], []))
         }
         let g_use_props: Vec<bool> = if g_has_tape { [test_has_tape[ti] for ti in group_tests[g]] } else { [] }
-        let eval = cohort_eval_group(mut ctx, g_ids, g_lins, g_units, g_summaries, g_proc, g_plans, target, g.to_u32(), g_split_rt, if g_has_tape { prop_runtime.clone() } else { [] }, g_use_props)?
+        let (g0_nr, g0_native_set) = if g == 0 {
+            close_native_unit_ids(native_cb_ids, native_cb_all, g_summaries, g_units.view_of(), .WithClosure)?
+        } else {
+            ([], Set.new<blood.link.UnitId>())
+        }
+        let eval = cohort_eval_group(mut ctx, g_ids, g_lins, g_units, move g_summaries, g_proc, g_plans, target, g.to_u32(), g_split_rt, if g_has_tape { prop_runtime.clone() } else { [] }, g_use_props)?
         let k = group_tests[g].len()
         while k > 0 {
             k -= 1
@@ -3692,7 +3704,8 @@ priv fn stage_link_group<R: blood_core.Reads + FrontReads>(mut ctx: R, product: 
             manifest_slots[group_tests[g][k]] = .Some(move row)
         }
         if g == 0 {
-            let (nr, native_set) = close_native_unit_ids(native_cb_ids, native_cb_all, g_summaries, g_units.view_of(), .WithClosure)?
+            let nr = move g0_nr
+            let native_set = move g0_native_set
             let keep_ids = Set.with_capacity<blood.link.UnitId>(eval.graph.len() + eval.rt_ids.len() + native_set.len() + eval.prop_rt_ids.len())
             for entry in eval.graph { let _ = keep_ids.insert(entry.summary.id) }
             for uid in eval.rt_ids.items_view() { let _ = keep_ids.insert(uid) }

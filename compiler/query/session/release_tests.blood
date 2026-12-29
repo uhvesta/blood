@@ -1692,3 +1692,48 @@ test "conduct_close_full_predecoded drops pre.slots on success and release_cohor
         }
     }
 }
+
+test "drop_wave_facets preserves wave.computed and wave.memo on warm replay so closed succeeds" {
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            std.sys.Fs.make_dir_all("/cache")?
+            let cuts = blood.store_v2.Cuts {}
+            blood.store_v2.initialize("/store", IMAGE_WRITER, IMAGE_BRANCH, mut cuts)?
+            let main_id = blood_core.DefId { hi: IMAGE_WRITER, lo: 1 }
+            let root = member_product(main_id, .Link)
+            let request = image_request(main_id, .Link)
+            let src1 = "pub fn main() -> u64 { helper(3) }\nfn helper(x: u64) -> u64 { x + 7 }"
+            let src2 = "pub fn main() -> u64 { helper(4) }\nfn helper(x: u64) -> u64 { x + 7 }"
+
+            // Seed the cache on a cold run, then run warm replays (`cache.parent is .Some(_)`).
+            let cold = real_check(src1, request.clone())?
+            let _ = cold.closed(root)?
+            cold.close()
+
+            let warm1 = real_check(src2, request.clone())?
+            defer warm1.close()
+            assert warm1.reader.cache.parent is .Some(_)
+            let computed_before = warm1.reader.wave.computed.len()
+            let sigs_before = warm1.reader.wave.memo.signatures.len()
+            warm1.drop_non_close_facets()
+            assert warm1.reader.wave.computed.len() == computed_before
+            assert warm1.reader.wave.memo.signatures.len() == sigs_before
+            assert warm1.reader.wave.ranks.len() == 0
+            let got1 = warm1.closed(root)?
+            assert got1.units.len() > 0
+
+            let warm2 = real_check(src2, request.clone())?
+            defer warm2.close()
+            assert warm2.reader.cache.parent is .Some(_)
+            let computed_before2 = warm2.reader.wave.computed.len()
+            let sigs_before2 = warm2.reader.wave.memo.signatures.len()
+            warm2.drop_pre_close_facets()
+            assert warm2.reader.wave.computed.len() == computed_before2
+            assert warm2.reader.wave.memo.signatures.len() == sigs_before2
+            assert warm2.reader.wave.drain_instances_on_close
+            assert warm2.reader.wave.ranks.len() == 0
+            let got2 = warm2.closed(root)?
+            assert got2.units.len() == got1.units.len()
+        }
+    }
+}

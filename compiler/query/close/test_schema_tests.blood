@@ -1519,7 +1519,7 @@ test "cohort_eval_group propagates engine_bound through Sandboxed and split-runt
     }
     let target = CloseTarget { triple: "x86_64-unknown-linux-gnu", runtime: [RuntimeRoot { name: "std.rt.helper", id: id_rt }] }
     let reads = TsfReads {}
-    let eval = cohort_eval_group(mut reads, g_ids.clone(), g_lins, units, summaries, Set.new<blood.link.UnitId>(), plans, target, 0u32, g_split_rt)?
+    let eval = cohort_eval_group(mut reads, g_ids.clone(), g_lins, units, move summaries, Set.new<blood.link.UnitId>(), plans, target, 0u32, g_split_rt)?
     for k in 0..g_ids.len() {
         let row = eval.rows[k]
         if g_ids[k] == id_plain {

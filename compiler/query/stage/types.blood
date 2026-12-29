@@ -883,7 +883,7 @@ priv fn same_home_derive_trait<R: blood_core.Reads + FrontReads>(
 priv fn qt_types_check<R: blood_core.Reads + FrontReads>(
     mut ctx: R,
     member: QtHome,
-    names: QtBindings,
+    mut names: QtBindings,
     private_rows: Set<blood_core.DefId>,
     w: QtClosure,
     base_slots: u64,
@@ -962,10 +962,10 @@ priv fn qt_types_check<R: blood_core.Reads + FrontReads>(
     let demand_mode: blood.check.ImplDemandMode = if w.impl_mode is .Demand {
         if allow_defer { .Defer } else { .Record }
     } else { .Off }
-    let outcome = blood.check.check_subject_with_sig(
+    let outcome = blood.check.check_subject_with_sig_mut_rows(
         move draft, move env, .Some(subject), own_sig, names.home, names.own_path, .Some(trust),
-        move check_meta, .Some(own_pkg_id), names.row_pkgs.clone(), names.row_trusts.clone(),
-        own_ns, names.row_ns.clone(), visibility, move row_vis, target, writer_test_caps,
+        move check_meta, .Some(own_pkg_id), mut names.row_pkgs, mut names.row_trusts,
+        own_ns, mut names.row_ns, visibility, move row_vis, target, writer_test_caps,
         member.derive_sealed_trait, demand_mode,
     )
     qt_map_outcome(mut ctx, w, names, base_slots, move outcome, move impl_written_ops)?
@@ -1210,7 +1210,7 @@ priv fn qt_run_types<R: blood_core.Reads + FrontReads>(mut ctx: R, product: bloo
                 let env = std.mem.replace(mut v.env, blood.Sigs.empty())
                 let step_coh = std.mem.replace(mut coh_env, .None)
                 qt_types_check(
-                    mut ctx, home, names, v.private_rows, w, base_slots,
+                    mut ctx, home, mut names, v.private_rows, w, base_slots,
                     move cur_draft, move env, step_coh, allow_defer,
                 )?
             }
