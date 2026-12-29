@@ -622,13 +622,13 @@ priv fn dev_merge_glue(mut pool: GluePool, group: GluePool) fails { EmitFault } 
     emit_record_glue_pool_view(mut pool, group.defs.values_view(), support)?
 }
 
-priv fn dev_partition_with(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp: DirectEmitInput, sources: Map<blood.link.UnitId, compiler.UnitSource>, selection: Option<Map<blood.Hash, (compiler.UnitInput, bool)>>, has_layer1: bool) -> DevUnits fails { EmitFault } {
-    let (plan, demoted) = dev_partition_core(mut check, ctx, mut inp, sources, selection, has_layer1, true)?
+priv fn dev_partition_with(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp: DirectEmitInput, sources: Map<blood.link.UnitId, compiler.UnitSource>, move selection: Option<Map<blood.Hash, (compiler.UnitInput, bool)>>, has_layer1: bool) -> DevUnits fails { EmitFault } {
+    let (plan, demoted) = dev_partition_core(mut check, ctx, mut inp, sources, move selection, has_layer1, true)?
     for id in demoted { let _ = check.optimized.remove(id) }
     plan
 }
 
-priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp: DirectEmitInput, sources: Map<blood.link.UnitId, compiler.UnitSource>, selection: Option<Map<blood.Hash, (compiler.UnitInput, bool)>>, has_layer1: bool, consume_check: bool = false) -> (DevUnits, Vec<blood.link.UnitId>) fails { EmitFault } {
+priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp: DirectEmitInput, sources: Map<blood.link.UnitId, compiler.UnitSource>, move selection: Option<Map<blood.Hash, (compiler.UnitInput, bool)>>, has_layer1: bool, consume_check: bool = false) -> (DevUnits, Vec<blood.link.UnitId>) fails { EmitFault } {
     let plan = DevUnits {}
     let demoted: Vec<blood.link.UnitId> = []
     let native = Set.new<str>()
@@ -662,6 +662,8 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
         }
         inp.fn_units.insert(node, u)
     }
+    let has_selection = selection is .Some
+    { let _dead_selection = move selection }
     if consume_check {
         check.verified = Map.new()
         check.owner = Map.new()
@@ -669,7 +671,7 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
     }
     let width = (work.len() + 7) / 8
     plan.workers = if width < inp.workers { width } else { inp.workers }
-    let leaf_pool = if selection is .None && work.len() > 1u64 { dev_build_leaf_pool(ctx, work) } else { DevLeafPool {} }
+    let leaf_pool = if !has_selection && work.len() > 1u64 { dev_build_leaf_pool(ctx, work) } else { DevLeafPool {} }
     let parts = dev_direct_parts(ctx, work, leaf_pool, plan.workers)
     { let _dead_leaves = move leaf_pool }
     let lowered: Vec<(blood.Hash, compiler.ObjImage, u8, Vec<str>)> = Vec.with_capacity(work.len())
@@ -690,6 +692,14 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
             if item.3.len() > 0u64 { any_inlined = true }
             lowered.push(move item)
         }
+    }
+    // When every work unit lowered cleanly with no inlined-leaf fixpoint to run,
+    // no unit will be restored to `inp.fn_units`, so drop `work` before building
+    // `by_name` and `plan.objects`.
+    let dropped_work_early = !any_inlined && lowered.len() == work.len()
+    if dropped_work_early {
+        work = []
+        if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     }
     let resolved_deps: Vec<Option<Vec<str>>> = if any_inlined {
         let is_macho = compiler.target_from_triple(ctx.target) is .Some(.Aarch64MacOs)
@@ -725,11 +735,14 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
         let memo = w.unit.content
         if !plan.direct.contains(memo) { inp.fn_units.insert(w.node, w.unit) }
     }
+    { let _dead_deps = move resolved_deps }
+    if !dropped_work_early && blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     plan.objects.reserve(by_name.len())
     for name in compiler.sorted_text(by_name.keys_view()) {
         let obj = by_name.remove(name) ?? fail EmitFault.BodyGap { item: name.clone(), reason: "missing object" }
         plan.objects.push(obj)
     }
+    { let _dead_by_name = move by_name }
     if compiler.target_from_triple(ctx.target) is .Some(.Aarch64MacOs) {
         // A new direct edge may target any existing provider definition,
         // even one reached only through other provider code on the cold link.
@@ -841,7 +854,7 @@ priv fn dev_finish_provider_with(target: DevProviderTarget, move checked: DevClo
                 dev_stats("backend=$backend phase=provision functions=${units.objects.len()} $timings")
                 let request = x64_layer1_cold(root, target.bundle.target, target.ctx.emitter, inp.cc_path, inp.cc.version, inp.workers)
                 return DevProjection {
-                    objects: units.objects, request, glue: [], exports: Set.new(), timings, reverified: units.reverified,
+                    objects: move units.objects, request, glue: [], exports: Set.new(), timings, reverified: units.reverified,
                     layer1: .Some(l1.clone()), layer1_consts, layer1_const_ir, layer1_const_exports,
                     layer1_ret_u8: checked.simple_main_ret_u8, simple_main_no_site: true,
                 }
@@ -860,14 +873,14 @@ priv fn dev_finish_provider_with(target: DevProviderTarget, move checked: DevClo
         }
     }
     let (request, glue) = dev_provider_request(target.ctx, move inp, checked.optimized, move sources, move bridges, root, move units.pool)?
-    request.source.edges = units.edges
+    request.source.edges = move units.edges
     let direct = dev_bind_symbols(mut dir, units.direct, units.inlined_deps)
     if direct.items_view().len != units.objects.len() { fail EmitFault.BodyGap { item: "dev", reason: "missing direct member" } }
     for g in glue { dir.glue.insert(g.sym.clone(), g.def) }
     let rendered = std.rt.monotonic_ns()
     let timings = "plan_ns=${planned - start} verify_ns=${verified - planned} lower_ns=${native - lower} project_ns=${native - verified} render_ns=${rendered - native} $extra"
     dev_stats("backend=$backend phase=provision functions=${units.objects.len()} $timings")
-    DevProjection { objects: units.objects, request, glue, exports, timings, reverified: units.reverified }
+    DevProjection { objects: move units.objects, request, glue, exports, timings, reverified: units.reverified }
 }
 
 /// Separates snapshot-deterministic cold declines (safe to cache in `.k2.receipt`) from
@@ -940,7 +953,7 @@ priv fn dev_project_checked_with(
     }
     let lower = std.rt.monotonic_ns()
     let has_layer1 = x64 && layer1 is .Some
-    let units = dev_partition_with(mut checked, ctx, mut inp, sources, selection, has_layer1)?
+    let units = dev_partition_with(mut checked, ctx, mut inp, sources, move selection, has_layer1)?
     if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     let native = std.rt.monotonic_ns()
     let extra = "workers=${units.workers} std=${units.std_units} companion=${units.companion_units} gaps=${dev_gaps(units)}"
@@ -1127,7 +1140,7 @@ priv fn dev_try_standalone_prepared(mut prep: DevPreparedSelection, selection: D
     let rendered = std.rt.monotonic_ns()
     let timings = "plan_ns=${prep.planned - start} verify_ns=${prep.verified - prep.planned} lower_ns=${native - lower} project_ns=${native - prep.verified} render_ns=${rendered - native} $extra"
     dev_stats("backend=x64 phase=standalone functions=${units.objects.len()} consts=${consts.len()} $timings")
-    let projection = DevProjection { objects: units.objects, consts, request: x64_standalone_cold(root, prep.prog.target, ctx.emitter), glue: [], exports: Set.new(), timings, standalone: true, reverified: units.reverified }
+    let projection = DevProjection { objects: move units.objects, consts, request: x64_standalone_cold(root, prep.prog.target, ctx.emitter), glue: [], exports: Set.new(), timings, standalone: true, reverified: units.reverified }
     .Ready { projection, dir: sdir }
 }
 
