@@ -4796,27 +4796,28 @@ test "canonical_cold admits seeded waves while canonical_install preserves std p
     let wave = Wave { domains: req.domains, parameters: Map.new(), reconcile: true }
     let sub_a = InternSubject.Member(blood_core.DefId { hi: 1, lo: 100 })
     let sub_b = InternSubject.Member(blood_core.DefId { hi: 1, lo: 200 })
-    let make = |reverse: bool| -> Cache {
-        let c = Cache { pin: CacheStamp.zero(), mode: .Incremental, seed: .Some(prefix), library: 7u32 }
-        c.ordinals.prefix = prefix.intern_len
-        c.ordinals.seed_base = prefix.intern_len
-        if reverse {
-            let _ = c.ordinals.from_ord.push(sub_b)
-            let _ = c.ordinals.from_ord.push(sub_a)
-        } else {
-            let _ = c.ordinals.from_ord.push(sub_a)
-            let _ = c.ordinals.from_ord.push(sub_b)
-        }
-        c.rows.push(Row { ordinal: 7u32 })
-        c.rows.push(Row { ordinal: 11u32 })
-        c.rows.push(Row { ordinal: 12u32 })
-        c.index.insert(7u32, 0u64)
-        c.index.insert(11u32, 1u64)
-        c.index.insert(12u32, 2u64)
-        c
-    }
-    let c1 = make(false)
-    let c2 = make(true)
+    let c1 = Cache { pin: CacheStamp.zero(), mode: .Incremental, seed: .Some(prefix), library: 7u32 }
+    c1.ordinals.prefix = prefix.intern_len
+    c1.ordinals.seed_base = prefix.intern_len
+    c1.ordinals.from_ord.push(sub_a.clone())
+    c1.ordinals.from_ord.push(sub_b.clone())
+    c1.rows.push(Row { ordinal: 7u32 })
+    c1.rows.push(Row { ordinal: 11u32 })
+    c1.rows.push(Row { ordinal: 12u32 })
+    c1.index.insert(7u32, 0u64)
+    c1.index.insert(11u32, 1u64)
+    c1.index.insert(12u32, 2u64)
+    let c2 = Cache { pin: CacheStamp.zero(), mode: .Incremental, seed: .Some(prefix), library: 7u32 }
+    c2.ordinals.prefix = prefix.intern_len
+    c2.ordinals.seed_base = prefix.intern_len
+    c2.ordinals.from_ord.push(sub_b)
+    c2.ordinals.from_ord.push(sub_a)
+    c2.rows.push(Row { ordinal: 7u32 })
+    c2.rows.push(Row { ordinal: 11u32 })
+    c2.rows.push(Row { ordinal: 12u32 })
+    c2.index.insert(7u32, 0u64)
+    c2.index.insert(11u32, 1u64)
+    c2.index.insert(12u32, 2u64)
     assert canonical_cold(c1, wave)
     assert canonical_cold(c2, wave)
     canonical_install(mut c1, wave, 1u64)
