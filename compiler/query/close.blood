@@ -519,7 +519,7 @@ fn close_step<R: blood_core.Reads + FrontReads>(
     }
     if from_pre { cone.used_pre.push((cone.units.len(), key, answer.spec, move saved_calls)) }
     cone.units.push(blood.link.LinkUnit {
-        id: answer.id, unit: answer.unit, refs: answer.refs, nominals: answer.nominals
+        id: answer.id, unit: move answer.unit, refs: move answer.refs, nominals: move answer.nominals
         origin: close_origin_owned(move answer.origin), symbol: .Some(symbol),
         inst_digest: answer.inst_digest, cond_rt_bits: answer.cond_rt_bits,
     })
@@ -4036,6 +4036,11 @@ priv fn conduct_close_full_predecoded_with_digests<R: blood_core.Reads + FrontRe
             fail error
         }
     }
+    // No retry can happen once `entry` succeeds: drop any unconsumed predecoded bodies and
+    // rollback call lists before `finish_closed_program_with_digests` allocates final tables.
+    // `pre.index`, `pre.reads`, `pre.read_checked`, and `pre.read_calls` stay intact for replay.
+    pre.slots = []
+    cone.used_pre.clear()
     // `close_step` names every unit it pushes and no symbol is counted twice, so the finish
     // never reads a base table: an empty one skips a name copy per unit.
     let (program, nominal_key_digests) = finish_closed_program_with_nominal_digests(target.triple, entry, move cone.units, move cone.sigs, PureSymbolTable.empty(), move cone.constants, cone.bindings, known_digests, digest_mode) ?? fail blood_core.ReadFault.Inconsistent
