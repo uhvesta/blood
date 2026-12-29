@@ -2,13 +2,13 @@ namespace blood.query;
 
 /// Bands whose ready claims benefit from bottom-up dependency ordering:
 /// `.Contract` (phase 3), `.Check` (phase 5), and `.Access` (phase 4).
-priv fn should_order_band(band: u64) -> bool {
+fn should_order_band(band: u64) -> bool {
     band == member_rank(.Contract) || band == member_rank(.Check) || band == member_rank(.Access)
 }
 
 /// Strict total order on ready claims within a band so deeper dependencies,
 /// higher-fan-in providers, and woken claims settle before shallow callers.
-priv fn band_claim_order(a: u64, b: u64, todo: [PendingClaim]) -> std.Ordering {
+fn band_claim_order(a: u64, b: u64, todo: [PendingClaim]) -> std.Ordering {
     let da = todo[a].depth
     let db = todo[b].depth
     if da > db { return std.Ordering.Less }
@@ -26,7 +26,7 @@ priv fn band_claim_order(a: u64, b: u64, todo: [PendingClaim]) -> std.Ordering {
 
 /// Order ready claims in `band[at..]` bottom-up (`band_claim_order`).
 /// Skips allocation and sorting when the remaining slice is already ordered.
-priv fn sort_ready_band(mut band: Vec<u64>, at: u64, todo: [PendingClaim]) -> u64 {
+fn sort_ready_band(mut band: Vec<u64>, at: u64, todo: [PendingClaim]) -> u64 {
     let len = band.len()
     if len <= at + 1 { return at }
     let ordered = true
