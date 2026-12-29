@@ -4802,8 +4802,8 @@ test "canonical_cold admits seeded waves while canonical_install preserves std p
     }
     let req = cutoff_request()
     let wave = Wave { domains: req.domains, parameters: Map.new(), reconcile: true }
-    let sub_a = InternSubject.Task { subject: .Member(blood_core.DefId { hi: 1, lo: 100 }), specialization: .None }
-    let sub_b = InternSubject.Task { subject: .Member(blood_core.DefId { hi: 1, lo: 200 }), specialization: .None }
+    let sub_a = InternSubject.Member(blood_core.DefId { hi: 1, lo: 100 })
+    let sub_b = InternSubject.Member(blood_core.DefId { hi: 1, lo: 200 })
     let make = |reverse: bool| -> Cache {
         let c = Cache { pin: CacheStamp.zero(), mode: .Incremental, seed: .Some(prefix), library: 7u32 }
         c.ordinals.prefix = prefix.intern_len
