@@ -348,12 +348,7 @@ priv fn finalize_release(mut cs: QuerySession, fence: ReleaseFence, move evidenc
     cs.released = .Some(move rel)
 }
 
-/// Drops non-close `Wave` scratch tables and non-close `wave.computed` facets (`.Check`,
-/// `.Access`, `.Expand`, `.Emit`, `.Behavior`, `.Members`, `.Test`, `.Verify`, and `.Unit` /
-/// `.CountedUnit` `.DevInput` blobs) before `closed` / `closed_test_batch` decodes the
-/// `ClosedBundle`, when the caller is about to call `release_for_emit` right after closing.
-/// No-op if already released or if `retain_evidence` is enabled.
-pub fn QuerySession.drop_pre_close_facets(mut cs: QuerySession) {
+priv fn drop_wave_facets(mut cs: QuerySession, drop_dev_input: bool, drain_instances: bool) {
     if cs.released is .Some(_) || cs.retain_evidence { return }
     let old = std.mem.replace<Map<blood_core.Product, Vec<blood_core.Output>>>(mut cs.reader.wave.computed, Map.new())
     let kept = Map.with_capacity<blood_core.Product, Vec<blood_core.Output>>(old.len() / 2u64)
@@ -361,7 +356,7 @@ pub fn QuerySession.drop_pre_close_facets(mut cs: QuerySession) {
     for p in keys {
         if !(p.phase is .Contract | .Bake | .Instance | .Unit | .CountedUnit | .Link) { continue }
         let .Some(rows) = old.remove(p) else { continue }
-        if p.phase is .Unit | .CountedUnit {
+        if drop_dev_input && p.phase is .Unit | .CountedUnit {
             let slim: Vec<blood_core.Output> = Vec.with_capacity(rows.len())
             for out in move rows {
                 if !(out.facet is .DevInput) { slim.push(move out) }
@@ -386,9 +381,31 @@ pub fn QuerySession.drop_pre_close_facets(mut cs: QuerySession) {
     cs.reader.wave.held.clear()
     cs.reader.wave.planner = PlannerTrace {}
     cs.reader.wave.proof = ProofScratch {}
-    cs.closed_full = Map.new()
-    cs.closed_batch = Map.new()
+    if drain_instances {
+        cs.reader.wave.drain_instances_on_close = true
+        cs.closed_full = Map.new()
+        cs.closed_batch = Map.new()
+    }
     if release_should_trim(std.perf.rss_bytes()) { let _ = std.rt.trim_heap() }
+}
+
+/// Drops non-close `Wave` scratch tables and non-close `wave.computed` facets (`.Check`,
+/// `.Access`, `.Expand`, `.Emit`, `.Behavior`, `.Members`, `.Test`, `.Verify`) after evaluation
+/// completes, while preserving `.Contract`, `.Bake`, `.Instance`, `.Unit`, `.CountedUnit`
+/// (including `.DevInput` for hot-patch reads), and `.Link` across multi-cohort sessions.
+/// No-op if already released or if `retain_evidence` is enabled.
+pub fn QuerySession.drop_non_close_facets(mut cs: QuerySession) {
+    drop_wave_facets(mut cs, false, false)
+}
+
+/// Drops non-close `Wave` scratch tables and non-close `wave.computed` facets (`.Check`,
+/// `.Access`, `.Expand`, `.Emit`, `.Behavior`, `.Members`, `.Test`, `.Verify`, and `.Unit` /
+/// `.CountedUnit` `.DevInput` blobs) before `closed` / `closed_test_batch` decodes the
+/// `ClosedBundle`, when the caller is about to call `release_for_emit` right after closing.
+/// Also enables draining resident `.Instance` entries from `wave.computed` as they are
+/// predecoded during close. No-op if already released or if `retain_evidence` is enabled.
+pub fn QuerySession.drop_pre_close_facets(mut cs: QuerySession) {
+    drop_wave_facets(mut cs, true, true)
 }
 
 /// Drops the bulky query heap (owner store pages, cache tables/maps, wave state, and decoded

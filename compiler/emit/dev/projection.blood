@@ -676,12 +676,12 @@ priv fn dev_layer1_demoted(
 }
 
 priv fn dev_partition_with(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp: DirectEmitInput, sources: Map<blood.link.UnitId, compiler.UnitSource>, selection: Option<Map<blood.Hash, (compiler.UnitInput, bool)>>, has_layer1: bool) -> DevUnits fails { EmitFault } {
-    let (plan, demoted) = dev_partition_core(check, ctx, mut inp, sources, selection, has_layer1)?
+    let (plan, demoted) = dev_partition_core(mut check, ctx, mut inp, sources, selection, has_layer1, true)?
     for id in demoted.items_view() { let _ = check.optimized.remove(id) }
     plan
 }
 
-priv fn dev_partition_core(check: DevClosure, ctx: DirectWorkerCtx, mut inp: DirectEmitInput, sources: Map<blood.link.UnitId, compiler.UnitSource>, selection: Option<Map<blood.Hash, (compiler.UnitInput, bool)>>, has_layer1: bool) -> (DevUnits, Set<blood.link.UnitId>) fails { EmitFault } {
+priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp: DirectEmitInput, sources: Map<blood.link.UnitId, compiler.UnitSource>, selection: Option<Map<blood.Hash, (compiler.UnitInput, bool)>>, has_layer1: bool, consume_check: bool = false) -> (DevUnits, Set<blood.link.UnitId>) fails { EmitFault } {
     let plan = DevUnits {}
     let demoted = if has_layer1 { dev_layer1_demoted(check.optimized, inp.fn_units) } else { Set.new<blood.link.UnitId>() }
     let native = Set.new<str>()
@@ -711,6 +711,11 @@ priv fn dev_partition_core(check: DevClosure, ctx: DirectWorkerCtx, mut inp: Dir
             continue
         }
         inp.fn_units.insert(node, u)
+    }
+    if consume_check {
+        check.verified = Map.new()
+        check.owner = Map.new()
+        check.companion = Map.new()
     }
     let width = (work.len() + 7) / 8
     plan.workers = if width < inp.workers { width } else { inp.workers }
@@ -986,6 +991,7 @@ priv fn dev_project_checked_with(
     let lower = std.rt.monotonic_ns()
     let has_layer1 = x64 && layer1 is .Some
     let units = dev_partition_with(mut checked, ctx, mut inp, sources, selection, has_layer1)?
+    if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     let native = std.rt.monotonic_ns()
     let extra = "workers=${units.workers} std=${units.std_units} companion=${units.companion_units} gaps=${dev_gaps(units)}"
     if units.objects.len() == 0 {
@@ -1130,6 +1136,7 @@ priv fn dev_prepare_selection_with_release(mut cs: blood.query.QuerySession, mut
     let planned = std.rt.monotonic_ns()
     dev_stats("backend=$backend phase=verify units=${prog.units.len()} plan_ns=${planned - start}")
     let checked = dev_checked_closure(prog, move check)?
+    if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     if checked.decline != "" {
         if release.released {
             if is_x64 { prog.rt_mode = .Program }
@@ -1153,7 +1160,7 @@ priv fn dev_try_standalone_prepared(prep: DevPreparedSelection, selection: DevSe
     selection_full_export_cones(mut inp.fn_units)
     let ctx = emit_direct_worker_ctx_take(mut inp.table)?
     let lower = std.rt.monotonic_ns()
-    let (units, _) = dev_partition_core(prep.checked, ctx, mut inp, selection.sources, .None, false)?
+    let (units, _) = dev_partition_core(mut prep.checked, ctx, mut inp, selection.sources, .None, false)?
     let native = std.rt.monotonic_ns()
     let extra = "workers=${units.workers} std=${units.std_units} companion=${units.companion_units} gaps=${dev_gaps(units)}"
     if units.objects.len() == 0 { fail blood.dev.Fallback { reason: "no direct functions: $extra" } }
@@ -1204,6 +1211,7 @@ priv fn dev_select_projection_layer1(
         move prog, selection.contract.purpose, selection.contract.clang, cc,
         selection.contract.cache, selection.contract.emitter, selection.contract.jobs, host_cache,
     )?
+    if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     inp.host_cache_access = host_cache_access
     let job = DevProjectJob { publish: .SelectionClosed, start, planned, verified }
     let sources = std.mem.replace<Map<blood.link.UnitId, compiler.UnitSource>>(mut selection.sources, Map.new())

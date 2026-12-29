@@ -501,6 +501,14 @@ priv fn prepare_close_predecoded(mut cache: Cache, mut wave: Wave, units: [DevRo
     }
     if lazy_jobs.len() == 0 && raw_batch.len() == 0 && resident_indices.len() == n {
         let pre = predecode_close_units(mut wave, resident_keys.view_of())?
+        if wave.drain_instances_on_close {
+            for k_idx in 0u64..resident_keys.len() {
+                if k_idx < pre.slots.len() && pre.slots[k_idx] is .Some(_) {
+                    let _ = wave.computed.remove(resident_keys[k_idx].instance())
+                }
+            }
+            if release_should_trim(std.perf.rss_bytes()) { let _ = std.rt.trim_heap() }
+        }
         pre.track_reads = track_reads
         return (move pre, move reads)
     }
@@ -511,10 +519,17 @@ priv fn prepare_close_predecoded(mut cache: Cache, mut wave: Wave, units: [DevRo
         let ri: u64 = 0
         for slot in move res_pre.slots {
             let target = resident_indices[ri]
+            let key = resident_keys[ri]
             ri += 1
             let hit = match move slot { .Some(v) => v, .None => continue }
+            if wave.drain_instances_on_close {
+                let _ = wave.computed.remove(key.instance())
+            }
             index.insert(units[target].key, target.to_u32())
             slots[target] = .Some(move hit)
+        }
+        if wave.drain_instances_on_close && release_should_trim(std.perf.rss_bytes()) {
+            let _ = std.rt.trim_heap()
         }
     }
     if raw_batch.len() >= CLOSE_DECODE_BATCH {
