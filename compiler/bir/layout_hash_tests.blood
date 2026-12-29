@@ -1019,7 +1019,7 @@ test "evicts cached SCC sibling digests on gap, clears partial colors, and rejec
         colors: [seeded, seeded],
     }
     let cwalk = new_layout_walk(LayoutIdentity.Structural, 2)
-    assert !compute_scc_colors(env, mut partial_scc, mut cwalk, mut scratch)
+    assert !compute_scc_colors(env, env.types, [], [], LayoutIndex {}, false, mut partial_scc, mut cwalk, mut scratch)
     assert partial_scc.colors.len() == 0
 
     // Direct push_layout_ty call rejects a diamond-to-cycle T0 -> (T1, T2), T1 -> T2, T2 -> T1.
