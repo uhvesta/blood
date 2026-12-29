@@ -766,7 +766,7 @@ pub fn pre_ir_bridges_digest(rt: compiler.RtInput, bridges: Vec<blood.dev.Helper
     let key = std.hash.Blake3.derive_key("blood.dev.arm64.pre-ir.bridges.v1")
     hash_input(mut key, b.ir)
     hash_input(mut key, compiler.sorted_text(b.exports.items_view()))
-    .Some(blood.Hash { bytes: key.finish() })
+    .Some(blood.hash_from_bytes(key.finish()))
 }
 
 /// Probe `<cache>/pre-ir/<pre_ir_hash>` for a verified provider directory without creating any
