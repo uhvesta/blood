@@ -10,8 +10,12 @@ priv fn dev_arm64_error(err: blood.dev.BackendFault) -> EmitFault {
 /// Hold dev_lock for this stream. Return the published image for dev_commit;
 /// a decline does not create an index or disturb the previous receipt.
 pub fn dev_cold(move plan: DevPlan, path: str, move request: DevCold, planner_stamp: blood.Hash) -> Option<DevIndex<DevEmpty>> needs { std.os.Libc } fails { EmitFault, blood.dev.BackendFault } {
-    let DevCold { source, emitter, cache, clang, toolchain: tc, workers, native_pin } = move request
+    let DevCold {
+        source, emitter, cache, clang, toolchain: tc, workers, native_pin,
+        pre_ir_hit, pre_ir_key, pre_ir_meta, pre_ir_writable, captured_toolchain,
+    } = move request
     if !(compiler.target_from_triple(source.rt.target) is .Some(.Aarch64MacOs)) { return .None }
+    let is_projected = plan is .Projected { .. }
     let (units, directory) = match move plan {
         .Projected { objects, directory } => (objects, directory)
         .Units { inputs, graph } => {
@@ -25,11 +29,22 @@ pub fn dev_cold(move plan: DevPlan, path: str, move request: DevCold, planner_st
             (move staged.objects, dir)
         }
     }
-    let toolchain = dev_arm64_capture_toolchain(clang, tc)?
-    if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
-    let provider = blood.dev_arm64.provision(
-        cache, move source, clang, toolchain, workers, native_pin,
-    )?
+    let provider: blood.dev_arm64.Provisioned = if is_projected && pre_ir_hit is .Some(hit) {
+        move hit
+    } else {
+        let toolchain = match move captured_toolchain {
+            .Some(pin) => move pin
+            .None => dev_arm64_capture_toolchain(clang, tc)?
+        }
+        if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
+        let built = blood.dev_arm64.provision(
+            cache, move source, clang, toolchain, workers, native_pin,
+        )?
+        if is_projected && pre_ir_writable && pre_ir_key is .Some(k) {
+            blood.dev_arm64.save_pre_ir(cache, k, built, move pre_ir_meta)
+        }
+        move built
+    }
     if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     let image = blood.dev_arm64.publish_objects(units, provider, path)?
     .Some(DevIndex { image, directory, version: DevVersion { planner_stamp }, state: DevEmpty {} })

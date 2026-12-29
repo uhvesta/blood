@@ -138,6 +138,213 @@ priv fn emit_direct_worker_ctx_take(mut table: EmitFrozenTable) -> DirectWorkerC
     emit_direct_worker_ctx_from_table(move owned)?
 }
 
+/// Domain tag for the arm64 pre-IR `dev-provider` cache key.
+priv const DEV_PROVIDER_PRE_IR_DOMAIN: str = "b2.dev-provider.pre-ir.v1"
+
+priv fn dev_pre_ir_pack<T: bind.Pack>(mut key: std.hash.Blake3, mut buf: Vec<u8>, value: T) {
+    buf.clear()
+    bind.Pack.pack(value, mut buf.items)
+    key.update(buf.view_of())
+}
+
+priv fn dev_pre_ir_hash_unit_env(
+    mut key: std.hash.Blake3,
+    mut buf: Vec<u8>,
+    env: blood.link.DirectEmitEnv,
+    id: blood.link.UnitId,
+    mut seen: Set<blood.link.UnitId>,
+) {
+    if !seen.insert(id) { return }
+    dev_pre_ir_pack(mut key, mut buf, id)
+    dev_pre_ir_pack(mut key, mut buf, env.callee_by_id.get_cloned(id))
+    dev_pre_ir_pack(mut key, mut buf, env.failure_by_id.get_cloned(id))
+    dev_pre_ir_pack(mut key, mut buf, env.label_by_id.get_cloned(id))
+    dev_pre_ir_pack(mut key, mut buf, env.blame_by_id.lookup(id))
+    dev_pre_ir_pack(mut key, mut buf, env.switch_arm_inline_ids.contains(id))
+    dev_pre_ir_pack(mut key, mut buf, env.with_capacity_empty_ids.contains(id))
+}
+
+priv fn dev_provider_pre_ir_allowed(
+    x64: bool,
+    target: str,
+    root: str,
+    cold_oracle: bool,
+    package_proved: bool,
+) -> bool needs { std.os.Libc } {
+    if x64 || root == "" || cold_oracle || !package_proved { return false }
+    if !(compiler.target_from_triple(target) is .Some(.Aarch64MacOs)) { return false }
+    if verify_knob_on() || blood.drive_core.env_is_one("BLOOD_QUERY_V2_COLD") { return false }
+    true
+}
+
+/// Compute a deterministic pre-IR content digest covering every input that can affect the
+/// rendered LLVM IR modules, glue shard, or linked Darwin `libblood_rt_dev.dylib`.
+priv fn dev_provider_pre_ir_key(
+    ctx: DirectWorkerCtx,
+    clang: str,
+    compile_key: [u8],
+    link_key: [u8],
+    rt: compiler.RtInput,
+    entry_ir: str,
+    consts: Map<u8, Vec<ConstShardRow>>,
+    fn_units: Map<blood.query.CloseNode, DirectFnUnit>,
+    optimized: Set<blood.link.UnitId>,
+    sources: Map<blood.link.UnitId, compiler.UnitSource>,
+    bridges: Vec<blood.dev.HelperBridge>,
+    edges: Vec<blood.dev.UnitEdge>,
+    pool: GluePool,
+    package_deps: [u8],
+    package_args: [str],
+) -> Option<str> {
+    if compile_key.len == 0u64 || link_key.len == 0u64 { return .None }
+    let bridge_digest = blood.dev_arm64.pre_ir_bridges_digest(rt, bridges) ?? return .None
+    let key = std.hash.Blake3.derive_key(DEV_PROVIDER_PRE_IR_DOMAIN)
+    let buf: Vec<u8> = Vec.with_capacity_u8(512u64)
+
+    // 1. ABI, toolchain, target, emitter, and direct options.
+    dev_pre_ir_pack(mut key, mut buf, blood.dev_arm64.pre_ir_abi())
+    dev_pre_ir_pack(mut key, mut buf, clang)
+    dev_pre_ir_pack(mut key, mut buf, compile_key.len)
+    key.update(compile_key)
+    dev_pre_ir_pack(mut key, mut buf, link_key.len)
+    key.update(link_key)
+    dev_pre_ir_pack(mut key, mut buf, ctx.target)
+    dev_pre_ir_pack(mut key, mut buf, ctx.emitter)
+    dev_pre_ir_pack(mut key, mut buf, ctx.opts.target)
+    dev_pre_ir_pack(mut key, mut buf, ctx.opts.located)
+    dev_pre_ir_pack(mut key, mut buf, ctx.opts.unchecked_bounds)
+    dev_pre_ir_pack(mut key, mut buf, ctx.opts.recoverable_handles)
+    dev_pre_ir_pack(mut key, mut buf, ctx.opts.apple_objc)
+    dev_pre_ir_pack(mut key, mut buf, ctx.opts.simd_isa)
+    dev_pre_ir_pack(mut key, mut buf, ctx.opts.rt_mode)
+    dev_pre_ir_pack(mut key, mut buf, ctx.opts.target_attrs)
+
+    // 2. Runtime input, entry IR, package link inputs, bridges, and edges.
+    dev_pre_ir_pack(mut key, mut buf, rt)
+    dev_pre_ir_pack(mut key, mut buf, entry_ir)
+    dev_pre_ir_pack(mut key, mut buf, package_deps.len)
+    key.update(package_deps)
+    dev_pre_ir_pack(mut key, mut buf, package_args.len)
+    for arg in package_args { dev_pre_ir_pack(mut key, mut buf, arg) }
+    dev_pre_ir_pack(mut key, mut buf, bridge_digest)
+    dev_pre_ir_pack(mut key, mut buf, edges)
+
+    // 3. Constant shards in sorted bucket order.
+    let const_buckets = consts.keys()
+    const_buckets.sort()
+    dev_pre_ir_pack(mut key, mut buf, const_buckets.len())
+    for bucket in const_buckets {
+        dev_pre_ir_pack(mut key, mut buf, bucket)
+        let rows = consts.get_view(bucket) ?? return .None
+        dev_pre_ir_pack(mut key, mut buf, rows.len())
+        for row in rows {
+            dev_pre_ir_pack(mut key, mut buf, row.name)
+            dev_pre_ir_pack(mut key, mut buf, row.key)
+            dev_pre_ir_pack(mut key, mut buf, row.id)
+            dev_pre_ir_pack(mut key, mut buf, row.input)
+        }
+    }
+
+    // 4. Runtime helper name map in sorted order.
+    let rt_names = compiler.sorted_text(ctx.rt_by_name.keys_view())
+    dev_pre_ir_pack(mut key, mut buf, rt_names.len())
+    for name in rt_names {
+        dev_pre_ir_pack(mut key, mut buf, name)
+        dev_pre_ir_pack(mut key, mut buf, ctx.rt_by_name.lookup(name))
+    }
+
+    // 5. All std + companion units in canonical sorted order, plus every `ctx.env` entry they reference.
+    let vals = fn_units.values_view()
+    let order: Vec<u64> = [i for i: u64 in 0u64..vals.len()]
+    order.sort_by(|a: u64, b: u64| -> Ordering {
+        let ua = vals[a]
+        let ub = vals[b]
+        let c1 = ua.fname.cmp(ub.fname)
+        if !(c1 is .Equal) { return c1 }
+        ua.content.hex().cmp(ub.content.hex())
+    })
+    let seen_units = Set.new<blood.link.UnitId>()
+    let seen_consts = Set.new<blood.link.UnitId>()
+    let seen_layouts = Set.new<blood.link.LayoutId>()
+    dev_pre_ir_pack(mut key, mut buf, order.len())
+    for idx in order {
+        let u = vals[idx]
+        let is_opt = optimized.contains(u.id)
+        let digest = if u.content_digest != blood.zero_hash() {
+            u.content_digest
+        } else {
+            emit_unit_content_digest(u.unit)
+        }
+        dev_pre_ir_pack(mut key, mut buf, u.id)
+        dev_pre_ir_pack(mut key, mut buf, u.fname)
+        dev_pre_ir_pack(mut key, mut buf, is_opt)
+        dev_pre_ir_pack(mut key, mut buf, u.content)
+        dev_pre_ir_pack(mut key, mut buf, digest)
+        dev_pre_ir_pack(mut key, mut buf, u.unit_refs)
+        dev_pre_ir_pack(mut key, mut buf, u.refs)
+        dev_pre_ir_pack(mut key, mut buf, u.counted)
+        dev_pre_ir_pack(mut key, mut buf, u.step_impure)
+        dev_pre_ir_pack(mut key, mut buf, u.uses_arena_cone)
+        dev_pre_ir_pack(mut key, mut buf, u.uses_frame_cone)
+        dev_pre_ir_pack(mut key, mut buf, u.elide_heap_deadline)
+        dev_pre_ir_pack(mut key, mut buf, sources.lookup(u.id))
+        dev_pre_ir_hash_unit_env(mut key, mut buf, ctx.env, u.id, mut seen_units)
+        for r in u.refs {
+            match r {
+                .Some(.Unit { id }) => dev_pre_ir_hash_unit_env(mut key, mut buf, ctx.env, id, mut seen_units)
+                .Some(.Const { id }) => if seen_consts.insert(id) {
+                    dev_pre_ir_pack(mut key, mut buf, id)
+                    dev_pre_ir_pack(mut key, mut buf, ctx.env.const_by_id.get_cloned(id))
+                    dev_pre_ir_pack(mut key, mut buf, ctx.env.label_by_id.get_cloned(id))
+                }
+                .Some(.Layout { id }) => if seen_layouts.insert(id) {
+                    dev_pre_ir_pack(mut key, mut buf, id)
+                    dev_pre_ir_pack(mut key, mut buf, ctx.env.nominal_label_by_id.get_cloned(id))
+                    match ctx.env.nominal_hash_by_id.lookup(id) {
+                        .Some(h) => {
+                            dev_pre_ir_pack(mut key, mut buf, 1u8)
+                            dev_pre_ir_pack(mut key, mut buf, h)
+                        }
+                        .None => {
+                            dev_pre_ir_pack(mut key, mut buf, 0u8)
+                            dev_pre_ir_pack(mut key, mut buf, ctx.env.nominal_by_id.get_cloned(id))
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+
+    // 6. Initial glue pool (from direct-lowered user units) in sorted key order.
+    let def_keys = compiler.sorted_text(pool.defs.keys_view())
+    dev_pre_ir_pack(mut key, mut buf, def_keys.len())
+    for k in def_keys {
+        dev_pre_ir_pack(mut key, mut buf, k)
+        dev_pre_ir_pack(mut key, mut buf, pool.defs.get_cloned(k))
+    }
+    let type_keys = compiler.sorted_text(pool.types.keys_view())
+    dev_pre_ir_pack(mut key, mut buf, type_keys.len())
+    for k in type_keys {
+        dev_pre_ir_pack(mut key, mut buf, k)
+        dev_pre_ir_pack(mut key, mut buf, pool.types.get(k))
+    }
+    let decl_keys = compiler.sorted_text(pool.decls.keys_view())
+    dev_pre_ir_pack(mut key, mut buf, decl_keys.len())
+    for k in decl_keys {
+        dev_pre_ir_pack(mut key, mut buf, k)
+        dev_pre_ir_pack(mut key, mut buf, pool.decls.get(k))
+    }
+    let attr_keys = compiler.sorted_text(pool.attrs.keys_view())
+    dev_pre_ir_pack(mut key, mut buf, attr_keys.len())
+    for k in attr_keys {
+        dev_pre_ir_pack(mut key, mut buf, k)
+        dev_pre_ir_pack(mut key, mut buf, pool.attrs.get(k))
+    }
+
+    .Some(std.enc.hex_32(key.finish()))
+}
+
 /// Reuse the direct writer's proof verification, function glue extraction,
 /// constants and metadata. Only provisioning ever gives these bytes to clang.
 priv fn dev_provider_request(ctx: DirectWorkerCtx, move inp: DirectEmitInput, optimized: Set<blood.link.UnitId>, move sources: Map<blood.link.UnitId, compiler.UnitSource>, move bridges: Vec<blood.dev.HelperBridge>, root: str, move pool: GluePool) -> (DevCold, Vec<ParGlueRef>) fails { EmitFault } {
@@ -153,6 +360,84 @@ priv fn dev_provider_request(ctx: DirectWorkerCtx, move inp: DirectEmitInput, op
     }
     let cache = if root == "" { "${inp.objs_dir}/$DEV_PROVIDER_LEAF" } else { root.clone() }
     (DevCold { source, emitter: ctx.emitter.clone(), cache, clang: inp.cc_path, toolchain: inp.cc.version, workers: inp.workers }, glue)
+}
+
+/// Like `dev_provider_request`, but for arm64 probes the `dev-provider` cache using a
+/// deterministic pre-IR content digest BEFORE calling `dev_render_provider_modules`, skipping
+/// all `std` + companion + const + glue LLVM IR rendering on a verified hit.
+priv fn dev_provider_request_with(
+    ctx: DirectWorkerCtx,
+    move inp: DirectEmitInput,
+    optimized: Set<blood.link.UnitId>,
+    move sources: Map<blood.link.UnitId, compiler.UnitSource>,
+    move bridges: Vec<blood.dev.HelperBridge>,
+    move edges: Vec<blood.dev.UnitEdge>,
+    root: str,
+    move pool: GluePool,
+    x64: bool,
+    pkg: DevPackagePreIr,
+) -> (DevCold, Vec<ParGlueRef>) needs { std.os.Libc } fails { EmitFault } {
+    let pending = inp.pending ?? fail EmitFault.BodyGap { item: "rt", reason: "missing runtime input" }
+    let cache = if root == "" { "${inp.objs_dir}/$DEV_PROVIDER_LEAF" } else { root.clone() }
+    let pre_ir_key: Option<str> = .None
+    let captured_toolchain: Option<DevToolchainPin> = .None
+    if dev_provider_pre_ir_allowed(x64, ctx.target, root, inp.cold_oracle, pkg.proved) {
+        captured_toolchain = (try dev_arm64_capture_toolchain(inp.cc_path, inp.cc.version)).ok()
+        if captured_toolchain is .Some(tc_pin) {
+            pre_ir_key = dev_provider_pre_ir_key(
+                ctx, inp.cc_path, tc_pin.compile_key().view_of(), tc_pin.link_key().view_of(),
+                pending.rt, inp.entry_unit.ir, pending.consts, inp.fn_units, optimized, sources,
+                bridges, edges, pool, pkg.deps, pkg.args,
+            )
+            if pre_ir_key is .Some(k) {
+                if blood.dev_arm64.probe_pre_ir(cache, k) is .Some((provisioned, meta)) {
+                    if (try blood.codec.unpack<Vec<ParGlueRef>>(meta.view_of())).ok() is .Some(glue) {
+                        let source = blood.dev.RuntimeSource {
+                            rt: pending.rt, helpers: [], dependencies: blood.codec.pack(ctx.emitter),
+                            bridges, edges,
+                        }
+                        let cold = DevCold {
+                            source,
+                            emitter: ctx.emitter.clone(),
+                            cache,
+                            clang: inp.cc_path,
+                            toolchain: inp.cc.version,
+                            workers: inp.workers,
+                            pre_ir_hit: .Some(provisioned),
+                            pre_ir_key: .Some(k),
+                            pre_ir_writable: false,
+                            captured_toolchain: move captured_toolchain,
+                        }
+                        return (cold, glue)
+                    }
+                }
+            }
+        }
+    }
+    let modules: Vec<str> = [inp.entry_unit.ir]
+    let glue = dev_render_provider_modules(
+        ctx,
+        DevProviderRenderCtx { consts: pending.consts, optimized, workers: inp.workers, label: "rt", missing_msg: "missing provider module" },
+        move inp.fn_units, move sources, move pool, mut modules,
+    )?
+    let source = blood.dev.RuntimeSource {
+        rt: pending.rt, helpers: modules, dependencies: blood.codec.pack(ctx.emitter), bridges, edges,
+    }
+    let pre_ir_writable = pre_ir_key is .Some && inp.host_cache_access is .ReadWrite
+    let pre_ir_meta: Vec<u8> = if pre_ir_writable { blood.codec.pack(glue) } else { [] }
+    let cold = DevCold {
+        source,
+        emitter: ctx.emitter.clone(),
+        cache,
+        clang: inp.cc_path,
+        toolchain: inp.cc.version,
+        workers: inp.workers,
+        pre_ir_key,
+        pre_ir_meta,
+        pre_ir_writable,
+        captured_toolchain,
+    }
+    (cold, glue)
 }
 
 /// Shard inputs, worker cap, and fault labels for `dev_render_provider_modules`.

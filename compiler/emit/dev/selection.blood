@@ -948,7 +948,7 @@ priv fn selection_project_cold(
                             inp.host_cache_access = env.host_cache_access
                             let job = DevProjectJob { publish: .SelectionClosed, start: env.start, planned, verified }
                             let sources = std.mem.replace<Map<blood.link.UnitId, compiler.UnitSource>>(mut selection.sources, Map.new())
-                            dev_project_checked_with(bundle, move checked, move inp, move sources, move job, mut dir, .Some((l1, l1_idx)))?
+                            dev_project_checked_with(bundle, move checked, move inp, move sources, move job, mut dir, .Some((l1, l1_idx)), env.pkg)?
                         }
                     }
                 }
@@ -991,14 +991,14 @@ priv fn selection_project_cold(
                         let sources = std.mem.replace<Map<blood.link.UnitId, compiler.UnitSource>>(mut selection.sources, Map.new())
                         dev_project_checked_with(
                             bundle, move checked, move inp, move sources,
-                            move job, mut dir, .None,
+                            move job, mut dir, .None, env.pkg,
                         )?
                     }
                 }
             }
             (roots, proj)
         }
-        .None => dev_select_projection_layer1(mut cs, mut selection, env.cc, mut dir, env.start, env.host_cache, env.host_cache_access, layer1_opt, mut release)?
+        .None => dev_select_projection_layer1(mut cs, mut selection, env.cc, mut dir, env.start, env.host_cache, env.host_cache_access, layer1_opt, mut release, env.pkg)?
     }
 }
 
@@ -1190,9 +1190,10 @@ priv fn selection_cold(
         .Some(pair) => .Some(pair)
         .None => if layer1_eligible { selection_resolve_provider_layer1(c, host_cache, host_cache_access) } else { .None }
     }
+    let pkg_pre_ir = DevPackagePreIr { deps: package.dependencies.view_of(), args: package.args.view_of(), proved: package.proved }
     let (roots, projection) = selection_project_cold(
         mut cs, mut selection,
-        SelectionProjectEnv { c, scc, cc, host_cache, host_cache_access, start },
+        SelectionProjectEnv { c, scc, cc, host_cache, host_cache_access, start, pkg: .Some(pkg_pre_ir) },
         mut dir, move prepared, move reused, move layer1_opt, mut release, move dyn_reused,
     )?
     if c.backend is .X64 {

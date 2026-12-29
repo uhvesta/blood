@@ -126,6 +126,20 @@ pub struct DevCold {
     toolchain: str
     workers: u64
     priv native_pin: Option<DevNativePin> = .None
+    priv pre_ir_hit: Option<blood.dev_arm64.Provisioned> = .None
+    priv pre_ir_key: Option<str> = .None
+    priv pre_ir_meta: Vec<u8> = []
+    priv pre_ir_writable: bool = false
+    priv captured_toolchain: Option<DevToolchainPin> = .None
+}
+
+/// Borrowed package link metadata for computing the arm64 pre-IR `dev-provider` cache key
+/// before `dev_attach` runs in `selection_publish_arm64_provider`.
+@derive(Copy)
+priv struct DevPackagePreIr {
+    priv deps: view [u8]
+    priv args: view [str]
+    priv proved: bool
 }
 
 /// The parallel V1 adapter already verified and staged its spans. Only this
