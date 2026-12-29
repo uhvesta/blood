@@ -446,7 +446,7 @@ test "staged ObjImage spill/load round-trip matches in-memory dev_crossings bit-
     defer dev_cleanup_staged_dir(dir.clone())
     let (file0, spans0) = dev_spill_obj_batch(dir, 0u32, [obj_z.clone(), obj_dropped])?
     let (file1, spans1) = dev_spill_obj_batch(dir, 1u32, [obj_a.clone()])?
-    let staged_entries = [
+    let staged_entries: Vec<StagedObjEntry> = [
         StagedObjEntry { sym: "_blood$$a_fn", file_idx: 1u32, offset: spans1[0].0, len: spans1[0].1 },
         StagedObjEntry { sym: "_blood$$z_fn", file_idx: 0u32, offset: spans0[0].0, len: spans0[0].1 },
     ]
