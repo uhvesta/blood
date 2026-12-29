@@ -4018,7 +4018,8 @@ priv fn seed_callees_owner(store: str, key: blood_core.ContentDigest) -> (blood.
     ]
     let .Ok(_) = owner.prepare_genesis(move g, edits)? else { fail CacheFault.Invariant }
     let k_id = blood_core.DefId { hi: 0, lo: 0 }
-    for row in owner.current().view().definitions() {
+    let catalog = owner.admit_catalog() ?? fail CacheFault.Invariant
+    for row in catalog {
         if row.name.pkg == "app" && row.name.label == "k" { k_id = row.id }
     }
     assert k_id.lo != 0
