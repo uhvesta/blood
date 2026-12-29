@@ -1347,7 +1347,7 @@ priv fn dev_image_for(mut cs: blood.query.QuerySession, move contract: DevContra
     let decline_sources: Map<blood.link.UnitId, compiler.UnitSource> = if cache_decline && stream is .Some(_) {
         sources.clone()
     } else { Map.new() }
-    let selection = DevSelection { contract, rows, sources: move sources }
+    let selection = DevSelection { contract, rows, sources: sources.clone() }
     let decline_pin = SelectionDeclinePin {}
     try {
         let published = selection_cold(
