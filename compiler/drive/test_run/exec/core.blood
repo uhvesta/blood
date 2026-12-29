@@ -640,6 +640,20 @@ priv fn k2_test_obj_cache_plan(h: K2TestHost, cold: bool) -> K2TestObjCache need
     K2TestObjCache { host_cache: ambient }
 }
 
+/// Resolve the shared host cache root and access policy for direct test images (cohort and
+/// singleton), mirroring `blood build` so direct test runs reuse the shared provider cache
+/// (`dev-provider` / `dev-x64/provider`) while staying read-only under `--frozen`, cold, or
+/// oracle modes.
+fn k2_test_direct_host_cache(h: K2TestHost, cold: bool) -> (Option<str>, blood.emit.HostCacheAccess) needs { std.os.Libc, std.sys.Fs } {
+    let cache_plan = k2_test_obj_cache_plan(h, cold)
+    let access: blood.emit.HostCacheAccess = if h.frozen || cold || h.mode is .Cold || blood.emit.emit_receipt_oracle(cold) || blood.drive_core.env_is_one("BLOOD_QUERY_V2_COLD") {
+        .ReadOnly
+    } else {
+        qv2_host_cache_access(h.frozen)
+    }
+    (cache_plan.host_cache, access)
+}
+
 
 /// Validates the ambient host object cache root with the same lexical and safe-root opener
 /// parity as `qv2_shared_thinlto_root`: rejects symlinks at or below the cache root and forbidden

@@ -175,3 +175,35 @@ test "efficient_macos_malloc_env fills unset libmalloc knobs and respects explic
     assert partial.len() == 1u64
     assert partial[0u64].0 == "MallocSpaceEfficient" && partial[0u64].1 == "1"
 }
+
+test "macos_malloc_env_for defaults MallocLargeCache=0 on heavy verbs and skips fast verbs" {
+    // Heavy verbs (`build`, `test`) default to MallocLargeCache=0 when unset.
+    assert is_heavy_malloc_verb("build", ["build"])
+    assert is_heavy_malloc_verb("test", ["test", "compiler/drive_core"])
+    assert is_heavy_malloc_verb("test", ["test", "--", "--help"])
+    // Fast/trivial verbs and help/version flags never trigger re-exec.
+    assert !is_heavy_malloc_verb("", ["--version"])
+    assert !is_heavy_malloc_verb("check", ["check"])
+    assert !is_heavy_malloc_verb("help", ["help"])
+    assert !is_heavy_malloc_verb("lint", ["lint"])
+    assert !is_heavy_malloc_verb("build", ["build", "--help"])
+    assert !is_heavy_malloc_verb("test", ["test", "-h"])
+    assert !is_heavy_malloc_verb("build", ["build", "--version"])
+
+    // Non-efficient heavy verb: sets only MallocLargeCache=0 when unset, respects overrides.
+    let heavy_default = macos_malloc_env_for(false, true, "", "", "")
+    assert heavy_default.len() == 1u64
+    assert heavy_default[0u64].0 == "MallocLargeCache" && heavy_default[0u64].1 == "0"
+    assert macos_malloc_env_for(false, true, "0", "", "").len() == 0u64
+    assert macos_malloc_env_for(false, true, "1", "", "").len() == 0u64
+
+    // Non-efficient fast verb: no overrides.
+    assert macos_malloc_env_for(false, false, "", "", "").len() == 0u64
+
+    // Efficient mode: applies all three unset knobs regardless of verb.
+    let eff = macos_malloc_env_for(true, false, "", "", "")
+    assert eff.len() == 3u64
+    assert eff[0u64].0 == "MallocLargeCache" && eff[0u64].1 == "0"
+    assert eff[1u64].0 == "MallocSpaceEfficient" && eff[1u64].1 == "1"
+    assert eff[2u64].0 == "MallocMaxMagazines" && eff[2u64].1 == "${EFFICIENT_MAX_JOBS}"
+}
