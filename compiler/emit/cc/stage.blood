@@ -230,7 +230,7 @@ priv fn emit_stage_jobs(
 /// [[libllvm_tile_weight]] via [[libllvm_lpt_order]], so callers do not pre-sort by raw IR size.
 /// Each job carries the optimization level its shard earns, so a data or all-cold shard never
 /// pays for the plan's level.
-priv fn emit_libllvm_objs_streaming(plan: EmitPlan, cc: CcIdentity, jobs: Vec<CcJob>, host_write: HostObjWrite) -> Vec<LibllvmTileOut> needs { std.os.Libc } fails { LlvmFault } {
+priv fn emit_libllvm_objs_streaming(plan: EmitPlan, cc: CcIdentity, jobs: Vec<CcJob>, host_write: HostObjWrite, owned_irs: Option<std.sync.Mutex<Vec<str>>> = .None) -> Vec<LibllvmTileOut> needs { std.os.Libc } fails { LlvmFault } {
     let l = libllvm_load()?
     let o = emit_llvm_options(cc)
     let n: u64 = jobs.len()
@@ -240,7 +240,37 @@ priv fn emit_libllvm_objs_streaming(plan: EmitPlan, cc: CcIdentity, jobs: Vec<Cc
         unit_indices.push(jobs[k].unit)
         levels.push(jobs[k].level)
     }
-    libllvm_compile_and_write_units_tiered(l, plan.units.view_of(), jobs.view_of(), unit_indices.view_of(), levels.view_of(), o, host_write)?
+    match owned_irs {
+        Option.Some(irs) => libllvm_compile_and_write_units_tiered_owned(l, plan.units.view_of(), jobs.view_of(), unit_indices.view_of(), levels.view_of(), o, host_write, irs)?
+        Option.None => libllvm_compile_and_write_units_tiered(l, plan.units.view_of(), jobs.view_of(), unit_indices.view_of(), levels.view_of(), o, host_write)?
+    }
+}
+
+/// Move every scheduled job's IR string out of `units` (in `jobs` index order) and clear every
+/// remaining (cache-hit or deduplicated) unit's IR string so only uncompiled jobs' IR stays live.
+priv fn emit_take_owned_job_irs(mut units: Vec<EmittedUnit>, jobs: Vec<CcJob>) -> Vec<str> {
+    let n = jobs.len()
+    let irs: Vec<str> = Vec.with_capacity(n)
+    for k: u64 in 0..n {
+        let uidx = jobs[k].unit
+        let ir = if uidx < units.len() { std.mem.replace<str>(mut units[uidx].ir, "") } else { "" }
+        irs.push(move ir)
+    }
+    for i: u64 in 0..units.len() {
+        if units[i].ir.len > 0u64 {
+            let _dead: str = std.mem.replace<str>(mut units[i].ir, "")
+        }
+    }
+    irs
+}
+
+/// Clear every unit's IR string in `units`.
+priv fn emit_clear_unit_irs(mut units: Vec<EmittedUnit>) {
+    for i: u64 in 0..units.len() {
+        if units[i].ir.len > 0u64 {
+            let _dead: str = std.mem.replace<str>(mut units[i].ir, "")
+        }
+    }
 }
 
 priv fn emit_finish_stage(stage_dir: str, keep_stage: bool) needs { std.os.Libc } {
@@ -500,17 +530,26 @@ priv fn compile_objects_keeping(plan: EmitPlan, cfg: EmitConfig, objs_dir: str, 
     compile_objects_backed(plan, cfg, objs_dir, keep_stage, Option.None)?
 }
 
-priv fn compile_objects_backed(
+priv struct CcStagedBatch {
+    st: CcStage
+    pgo_builder: PgoReportBuilder
+    host_pub_cfg: Option<(str, HostReplace)>
+    pid: i32
+    nonce: u64
+    stage_dir: str
+    in_process: bool
+    eff_cc: str
+}
+
+priv fn emit_compile_objects_stage(
     plan: EmitPlan,
     cfg: EmitConfig,
     objs_dir: str,
     keep_stage: bool,
     backing_objs: Option<str>,
-    host_publish: HostPublish = .FromConfig,
-) -> CompileObjectsResult needs { std.os.Libc } fails { EmitFault } {
+    host_publish: HostPublish,
+) -> CcStagedBatch needs { std.os.Libc } fails { EmitFault } {
     let started = std.rt.monotonic_ns()
-    let objs_fd: std.os.DirFd = emit_ensure_real_dir(objs_dir)?
-    defer std.os.DirFd.close_quiet(move objs_fd)
     let norm_objs = emit_trim_slash(objs_dir)
     let host_cache: Option<str> = match cfg.host_cache {
         Option.Some { value: dir } => emit_host_cache_guard(dir, norm_objs)
@@ -565,6 +604,72 @@ priv fn compile_objects_backed(
     )?
     let total = st.jobs.len()
     blood.drive_core.test_phase_trace("clang_stage jobs=$total reused=${st.reused}", started)
+    CcStagedBatch { st, pgo_builder, host_pub_cfg, pid, nonce, stage_dir, in_process, eff_cc }
+}
+
+priv fn compile_objects_backed(
+    plan: EmitPlan,
+    cfg: EmitConfig,
+    objs_dir: str,
+    keep_stage: bool,
+    backing_objs: Option<str>,
+    host_publish: HostPublish = .FromConfig,
+) -> CompileObjectsResult needs { std.os.Libc } fails { EmitFault } {
+    let objs_fd: std.os.DirFd = emit_ensure_real_dir(objs_dir)?
+    defer std.os.DirFd.close_quiet(move objs_fd)
+    let batch = emit_compile_objects_stage(plan, cfg, objs_dir, keep_stage, backing_objs, host_publish)?
+    emit_compile_objects_run(plan, cfg, keep_stage, move batch, Option.None)?
+}
+
+/// Variant of [[compile_objects_backed]] that releases `plan.units[*].ir` as early as possible
+/// when `release_ir` is true: cache-hit units are cleared right after staging, clang-subprocess
+/// units are cleared right after `.ll` staging, and in-process libLLVM units move their IR into
+/// an owned per-tile table so each worker drops its IR string right after `LLVMParseIRInContext*`.
+priv fn compile_objects_backed_release(
+    mut plan: EmitPlan,
+    cfg: EmitConfig,
+    objs_dir: str,
+    keep_stage: bool,
+    backing_objs: Option<str>,
+    host_publish: HostPublish = .FromConfig,
+    release_ir: bool = false,
+) -> CompileObjectsResult needs { std.os.Libc } fails { EmitFault } {
+    let objs_fd: std.os.DirFd = emit_ensure_real_dir(objs_dir)?
+    defer std.os.DirFd.close_quiet(move objs_fd)
+    let batch = emit_compile_objects_stage(plan, cfg, objs_dir, keep_stage, backing_objs, host_publish)?
+    if !release_ir {
+        return emit_compile_objects_run(plan, cfg, keep_stage, move batch, Option.None)?
+    }
+    let total = batch.st.jobs.len()
+    if total == 0u64 || !batch.in_process {
+        emit_clear_unit_irs(mut plan.units)
+        return emit_compile_objects_run(plan, cfg, keep_stage, move batch, Option.None)?
+    }
+    if blood.drive_core.env_is_one(LIBLLVM_TRACE_ENV) {
+        return emit_compile_objects_run(plan, cfg, keep_stage, move batch, Option.None)?
+    }
+    let owned_irs: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(emit_take_owned_job_irs(mut plan.units, batch.st.jobs))
+    let res = try {
+        emit_compile_objects_run(plan, cfg, keep_stage, move batch, Option.Some(owned_irs))?
+    } catch {
+        err => {
+            let _ = std.sync.Mutex.into_inner<Vec<str>>(move owned_irs)
+            fail err
+        }
+    }
+    let _ = std.sync.Mutex.into_inner<Vec<str>>(move owned_irs)
+    res
+}
+
+priv fn emit_compile_objects_run(
+    plan: EmitPlan,
+    cfg: EmitConfig,
+    keep_stage: bool,
+    move batch: CcStagedBatch,
+    owned_irs: Option<std.sync.Mutex<Vec<str>>>,
+) -> CompileObjectsResult needs { std.os.Libc } fails { EmitFault } {
+    let CcStagedBatch { st, pgo_builder, host_pub_cfg, pid, nonce, stage_dir, in_process, eff_cc } = move batch
+    let total = st.jobs.len()
     if total == 0 {
         return CompileObjectsResult {
             compiled: 0u64, reused: st.reused, local_hits: st.local_hits,
@@ -586,7 +691,7 @@ priv fn compile_objects_backed(
     if in_process {
         let cc_start_ns = blood.drive_core.clock_now_ns()
         let outcomes: Vec<LibllvmTileOut> = try {
-            emit_libllvm_objs_streaming(plan, cfg.cc, st.jobs, host_write)?
+            emit_libllvm_objs_streaming(plan, cfg.cc, st.jobs, host_write, owned_irs)?
         } catch {
             LlvmFault { msg } => {
                 emit_finish_stage(stage_dir, keep_stage)

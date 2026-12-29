@@ -987,6 +987,85 @@ test "libllvm_compile_and_write_units_tiered writes identical objects and report
         assert bad_out[1] is LibllvmTileOut.CompileErr { .. }
     }
 }
+
+/// Owned-IR streaming (`libllvm_compile_and_write_units_tiered_owned`) must produce bit-identical
+/// object bytes to `libllvm_compile_units_tiered`, drain every owned IR slot to empty, and
+/// preserve deterministic shard-index error ordering.
+test "libllvm_compile_and_write_units_tiered_owned drains owned IR slots and writes identical objects" {
+    provide { std.os.Libc } {
+        let Option.Some(l) = libllvm_loaded() else { assert !std.os.linux(); return }
+        let host = libllvm_host()
+        let dir = std.os.temp_dir("/tmp", "blood_libllvm_owned_ir")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        let units: Vec<EmittedUnit> = []
+        let jobs: Vec<CcJob> = []
+        let unit_indices: Vec<u64> = []
+        let levels: Vec<i32> = [0i32, 1i32, 0i32]
+        let ir_pool: Vec<str> = []
+        for idx in 0u64..levels.len() {
+            let ir = if idx == 1u64 {
+                "target triple = \"${host.triple}\"\ndefine i64 @owned_fn(i64 %x) {\n  %r = add i64 %x, 11\n  ret i64 %r\n}\n"
+            } else {
+                "target triple = \"${host.triple}\"\n@owned_g_${idx} = internal constant i64 ${idx}\n"
+            }
+            let obj_name = "o_owned_${idx}.o"
+            let obj_path = "$dir/$obj_name"
+            units.push(EmittedUnit {
+                name: "owned_${idx}", ir: ir.clone(), bytes_hex: "owned_${idx}",
+                key: blood.Hash.def(blood.Hash { a: idx, b: 3u64, c: 0u64, d: 0u64 }), shared: [],
+            })
+            ir_pool.push(move ir)
+            jobs.push(CcJob {
+                unit: idx, ll: "", obj: obj_path, obj_name, cached: .None,
+                label: "owned_${idx}", size: units[idx].ir.len, level: levels[idx],
+            })
+            unit_indices.push(idx)
+        }
+        let expected = libllvm_compile_units_tiered(l, units.view_of(), unit_indices.view_of(), levels.view_of(), host)?
+        // Clear `units[*].ir` to prove `libllvm_compile_and_write_units_tiered_owned` reads only `owned_irs`.
+        for idx in 0u64..units.len() { units[idx].ir = "" }
+        let owned_irs: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(move ir_pool)
+        let streamed = libllvm_compile_and_write_units_tiered_owned(l, units.view_of(), jobs.view_of(), unit_indices.view_of(), levels.view_of(), host, .LocalOnly, owned_irs)?
+        let drained = std.sync.Mutex.into_inner<Vec<str>>(move owned_irs)
+        assert drained.len() == units.len()
+        for idx in 0u64..drained.len() { assert drained[idx].len == 0u64 }
+        assert streamed.len() == units.len()
+        for idx in 0u64..units.len() {
+            let LlvmEmitResult.Ok { bytes: exp_bytes } = expected[idx] else { assert false; return }
+            let LibllvmTileOut.Written { done, bytes_len } = streamed[idx] else { assert false; return }
+            assert !done.in_host
+            assert bytes_len == exp_bytes.len()
+            assert done.digest is .Some(dig) && dig.eq(emit_obj_cas_digest(exp_bytes.view_of()))
+            let disk_bytes = std.bytes.Bytes.new()
+            std.os.read_file(jobs[idx].obj, mut disk_bytes)?
+            assert disk_bytes.len() == exp_bytes.len()
+            assert emit_obj_cas_digest(disk_bytes.view_of()).eq(emit_obj_cas_digest(exp_bytes.view_of()))
+        }
+        // A malformed unit still drains its owned IR slot and surfaces `CompileErr` at its exact shard index.
+        let bad_units: Vec<EmittedUnit> = [
+            EmittedUnit { name: "ok_0", ir: "", bytes_hex: "ok_0", key: blood.Hash.def(blood.Hash { a: 1u64, b: 3u64, c: 0u64, d: 0u64 }), shared: [] },
+            EmittedUnit { name: "bad_1", ir: "", bytes_hex: "bad_1", key: blood.Hash.def(blood.Hash { a: 2u64, b: 3u64, c: 0u64, d: 0u64 }), shared: [] },
+        ]
+        let bad_irs: Vec<str> = [
+            "target triple = \"${host.triple}\"\n@ok_g = internal constant i64 1\n",
+            "this is not valid llvm ir",
+        ]
+        let bad_jobs: Vec<CcJob> = [
+            CcJob { unit: 0u64, ll: "", obj: "$dir/o_owned_bad_0.o", obj_name: "o_owned_bad_0.o", cached: .None, label: "ok_0", size: bad_irs[0].len, level: 0i32 },
+            CcJob { unit: 1u64, ll: "", obj: "$dir/o_owned_bad_1.o", obj_name: "o_owned_bad_1.o", cached: .None, label: "bad_1", size: bad_irs[1].len, level: 0i32 },
+        ]
+        let bad_indices: Vec<u64> = [0u64, 1u64]
+        let bad_levels: Vec<i32> = [0i32, 0i32]
+        let bad_owned: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(move bad_irs)
+        let bad_out = libllvm_compile_and_write_units_tiered_owned(l, bad_units.view_of(), bad_jobs.view_of(), bad_indices.view_of(), bad_levels.view_of(), host, .LocalOnly, bad_owned)?
+        let bad_drained = std.sync.Mutex.into_inner<Vec<str>>(move bad_owned)
+        assert bad_drained.len() == 2u64
+        assert bad_drained[0].len == 0u64 && bad_drained[1].len == 0u64
+        assert bad_out.len() == 2u64
+        assert bad_out[0] is LibllvmTileOut.Written { .. }
+        assert bad_out[1] is LibllvmTileOut.CompileErr { .. }
+    }
+}
 /// `Llvm.place` must keep explicit `section "..."` attributes on ELF functions and globals (including
 /// mutable, TLS, and non-`unnamed_addr` constants) while still splitting definitions without one.
 test "ELF section splitting preserves explicit sections on functions and globals" {
