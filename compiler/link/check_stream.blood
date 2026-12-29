@@ -203,9 +203,8 @@ pub fn LinkCheckSession.place_unit_header(mut sess: LinkCheckSession, pos: u64, 
     sess.unit_type_offsets.push(sess.unit_type_maps.len())
     if lu.nominals.len() > 0 { sess.keys.append_cloned(lu.nominals) }
     if unit_has_callback_result(u) {
-        for nom in unit_callback_results(u, lu.refs)? {
-            sess.cb_noms.push(move nom)
-        }
+        let cbs = unit_callback_results(u, lu.refs)?
+        sess.cb_noms.append_move(move cbs)
     }
 
     if pos == 0u64 {
