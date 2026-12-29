@@ -717,11 +717,12 @@ test "dev_hot_seal_decline round-trips in .k2.receipt and invalidates cleanly" {
         let row = di_deps_row(1, index_test_hash(76), index_test_hash(101))
         let rows: Vec<blood.query.DevRow> = [row.clone()]
         let sources = Map.new<blood.link.UnitId, compiler.UnitSource>()
+        let units_digest = selection_decline_units_digest(rows, sources)
         let reason = "unsupported native op: Crc32Ieee: app.f1"
 
         // Closure-only decline writes only `.k2.receipt` and replays under strict + standalone.
         assert selection_record_decline(
-            .Some(stream.clone()), contract, rows, sources,
+            .Some(stream.clone()), contract, units_digest,
             .Closure, reason, SelectionDeclinePin {},
         )
         assert std.os.exists("$root/s.k2.receipt")? && !std.os.exists("$root/s.k2.index")?
@@ -790,16 +791,16 @@ test "dev_hot_seal_decline round-trips in .k2.receipt and invalidates cleanly" {
         assert cc1.trust is .Verified
         let cc_pin1 = DevDeclineCc { tool: pin1, cc_digest: cc_identity_digest(cc1) }
         assert !selection_record_decline(
-            .Some(stream.clone()), contract, rows, sources,
+            .Some(stream.clone()), contract, units_digest,
             .Transient, "I/O: busy", SelectionDeclinePin { cc: .Some(cc_pin1.clone()) },
         )
         assert !selection_record_decline(
-            .Some(stream.clone()), contract, rows, sources,
+            .Some(stream.clone()), contract, units_digest,
             .Partition, "no direct functions",
             SelectionDeclinePin { cc: .Some(cc_pin1.clone()), layer1_ref: true },
         )
         assert !selection_record_decline(
-            .Some(stream.clone()), contract, rows, sources,
+            .Some(stream.clone()), contract, units_digest,
             .Layout, "layout overflow: text", SelectionDeclinePin {},
         )
         assert std.sys.Fs.read("$root/s.k2.receipt")? == ready_bytes
@@ -807,7 +808,7 @@ test "dev_hot_seal_decline round-trips in .k2.receipt and invalidates cleanly" {
         // cc-bound Layout decline refuses strict standalone replay and invalidates on config or
         // tool drift, including when the default config becomes unverified.
         assert selection_record_decline(
-            .Some(stream.clone()), contract, rows, sources,
+            .Some(stream.clone()), contract, units_digest,
             .Layout, "layout overflow: text", SelectionDeclinePin { cc: .Some(cc_pin1.clone()) },
         )
         assert selection_cached_decline(contract, rows, sources, sa_stream, false)
@@ -829,7 +830,7 @@ test "dev_hot_seal_decline round-trips in .k2.receipt and invalidates cleanly" {
         assert selection_cached_decline(contract, rows, sources, stream, false) is .None
         let before_drift = std.sys.Fs.read("$root/s.k2.receipt")?
         assert !selection_record_decline(
-            .Some(stream.clone()), contract, rows, sources,
+            .Some(stream.clone()), contract, units_digest,
             .Layout, "layout overflow: stale", SelectionDeclinePin { cc: .Some(cc_pin1) },
         )
         assert std.sys.Fs.read("$root/s.k2.receipt")? == before_drift
