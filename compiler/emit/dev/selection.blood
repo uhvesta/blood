@@ -888,6 +888,7 @@ priv fn selection_resolve_provider_layer1(c: DevContractMeta, host_cache: Option
             }
             .None => .None
         }
+        .Llvm => .None
     }
 }
 
@@ -1153,6 +1154,7 @@ pub fn dev_layer1_eligible(
     match backend {
         .X64 => is_single && purpose is .Dev
         .Arm64 => has_std_dev_runtime && (purpose is .Dev || purpose is .Test)
+        .Llvm => false
     }
 }
 
