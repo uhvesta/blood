@@ -515,12 +515,14 @@ priv enum LibllvmTileOut {
 priv fn libllvm_compile_units_tiered(l: Llvm, units: [EmittedUnit], unit_indices: [u64], levels: [i32], o: ObjOptions) -> Vec<LlvmEmitResult> fails { LlvmFault } {
     let raw = libllvm_compile_units_core(l, units, unit_indices, levels, o, LibllvmTileSink.Collect)?
     let out: Vec<LlvmEmitResult> = Vec.with_capacity(raw.len())
-    for k in 0..raw.len() {
-        match move raw[k] {
+    let k: u64 = 0u64
+    for item in move raw {
+        match move item {
             .Emit(r) => out.push(move r)
             .CompileErr { msg } => out.push(LlvmEmitResult.Err { msg })
             .WriteErr { .. } | .Written { .. } => out.push(libllvm_missing_result(k))
         }
+        k += 1u64
     }
     out
 }
