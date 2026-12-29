@@ -4447,3 +4447,30 @@ test "wrapped evidence walk stays linear on a shared diamond DAG" {
         assert false
     }
 }
+
+test "sg_member_readers_from_preps omits non-self-reading members and preserves SCC fixpoint" {
+    let ring = sw_make_multi_member_ring(4u64)?
+    let cfgs = [sg_cfg(m)? for m in ring]
+    let n = ring.len()
+    let preps: Vec<SgMemberPrep> = [sg_build_member_prep(ring[i], cfgs[i], i, n) for i: u64 in 0..n]
+    let readers = sg_member_readers_from_preps(preps.view_of(), n)
+    assert readers.len() == n
+    // In a 4-member cycle where member i calls (i + 1) % 4 without self-calls,
+    // member i is not its own reader, while its caller (i + n - 1) % n is.
+    for i: u64 in 0..n {
+        if !preps[i].uses_self {
+            let self_in_readers = for r in readers[i] { if r == i { break true } } else { false }
+            assert !self_in_readers
+        }
+        let caller = (i + n - 1u64) % n
+        let caller_in_readers = for r in readers[i] { if r == caller { break true } } else { false }
+        assert caller_in_readers
+    }
+    let s1 = solve_scc_sigs_with(ring.clone(), 1u64)?
+    let s4 = solve_scc_sigs_with(ring, 4u64)?
+    assert s1.len() == n && s4.len() == n
+    for i: u64 in 0..n {
+        assert s1[i].facts.sig.hash.eq(s4[i].facts.sig.hash)
+        assert blood_core.packed(s1[i].facts) == blood_core.packed(s4[i].facts)
+    }
+}

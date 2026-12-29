@@ -513,7 +513,7 @@ priv enum LibllvmTileOut {
 }
 
 priv fn libllvm_compile_units_tiered(l: Llvm, units: [EmittedUnit], unit_indices: [u64], levels: [i32], o: ObjOptions) -> Vec<LlvmEmitResult> fails { LlvmFault } {
-    let raw = libllvm_compile_units_core(l, units, unit_indices, levels, o, LibllvmTileSink.Collect)?
+    let raw = libllvm_compile_units_core(l, units, unit_indices, levels, o, LibllvmTileSink.Collect, Option.None)?
     let out: Vec<LlvmEmitResult> = Vec.with_capacity(raw.len())
     let k: u64 = 0u64
     for item in move raw {
@@ -531,10 +531,34 @@ priv fn libllvm_compile_units_tiered(l: Llvm, units: [EmittedUnit], unit_indices
 /// compiled `.o` immediately via [[emit_write_obj_job]] and drops the object byte buffer before
 /// claiming the next tile, avoiding holding every shard's `.o` bytes in RAM at once.
 priv fn libllvm_compile_and_write_units_tiered(l: Llvm, units: [EmittedUnit], jobs: [CcJob], unit_indices: [u64], levels: [i32], o: ObjOptions, host_write: HostObjWrite) -> Vec<LibllvmTileOut> fails { LlvmFault } {
-    libllvm_compile_units_core(l, units, unit_indices, levels, o, LibllvmTileSink.Write { jobs, host_write })?
+    libllvm_compile_units_core(l, units, unit_indices, levels, o, LibllvmTileSink.Write { jobs, host_write }, Option.None)?
 }
 
-priv fn libllvm_compile_units_core(l: Llvm, units: [EmittedUnit], unit_indices: [u64], levels: [i32], o: ObjOptions, sink: LibllvmTileSink) -> Vec<LibllvmTileOut> fails { LlvmFault } {
+/// Streaming variant of [[libllvm_compile_and_write_units_tiered]] that also takes ownership of
+/// each tile's IR string from `owned_irs` (indexed by tile position `0..unit_indices.len`) and
+/// drops it immediately after `LLVMParseIRInContext*`, so IR strings are freed before LLVM
+/// optimization passes and codegen run.
+priv fn libllvm_compile_and_write_units_tiered_owned(l: Llvm, units: [EmittedUnit], jobs: [CcJob], unit_indices: [u64], levels: [i32], o: ObjOptions, host_write: HostObjWrite, owned_irs: std.sync.Mutex<Vec<str>>) -> Vec<LibllvmTileOut> fails { LlvmFault } {
+    libllvm_compile_units_core(l, units, unit_indices, levels, o, LibllvmTileSink.Write { jobs, host_write }, Option.Some(owned_irs))?
+}
+
+priv fn libllvm_take_owned_ir(owned_irs: std.sync.Mutex<Vec<str>>, pos: u64) -> str {
+    owned_irs.with(|mut slots: Vec<str>| -> str {
+        if pos < slots.len() { std.mem.replace<str>(mut slots[pos], "") } else { "" }
+    })
+}
+
+priv fn libllvm_owned_ir_lens(owned_irs: std.sync.Mutex<Vec<str>>, n: u64) -> Vec<u64> {
+    owned_irs.with(|slots: Vec<str>| -> Vec<u64> {
+        let lens: Vec<u64> = Vec.with_capacity(n)
+        for k: u64 in 0..n {
+            lens.push(if k < slots.len() { slots[k].len } else { 0u64 })
+        }
+        lens
+    })
+}
+
+priv fn libllvm_compile_units_core(l: Llvm, units: [EmittedUnit], unit_indices: [u64], levels: [i32], o: ObjOptions, sink: LibllvmTileSink, owned_irs: Option<std.sync.Mutex<Vec<str>>>) -> Vec<LibllvmTileOut> fails { LlvmFault } {
     let n = unit_indices.len
     if n == 0u64 { return [] }
     libllvm_check_level(o.level)?
@@ -549,7 +573,13 @@ priv fn libllvm_compile_units_core(l: Llvm, units: [EmittedUnit], unit_indices: 
     }
     let trace = provide { std.os.Libc } { blood.drive_core.env_is_one(LIBLLVM_TRACE_ENV) }
     let started: u64 = if trace { std.rt.monotonic_ns() } else { 0u64 }
-    let weights: Vec<u64> = [libllvm_tile_weight(levels[k], units[unit_indices[k]].ir.len) for k in 0..n]
+    let weights: Vec<u64> = match owned_irs {
+        Option.Some(irs) => {
+            let lens = libllvm_owned_ir_lens(irs, n)
+            [libllvm_tile_weight(levels[k], lens[k]) for k in 0..n]
+        }
+        Option.None => [libllvm_tile_weight(levels[k], units[unit_indices[k]].ir.len) for k in 0..n]
+    }
     let order = libllvm_lpt_order(weights.view_of())
     // The worker cap and the jobserver lease below share one RAM budget (1 GiB per worker), not
     // `llvm_jobs`'s 3 GiB clang-child budget, which idled two thirds of a small host's threads.
@@ -586,12 +616,12 @@ priv fn libllvm_compile_units_core(l: Llvm, units: [EmittedUnit], unit_indices: 
     let drained: std.sync.WaitFlag = std.sync.WaitFlag.new()
     let self_slot: std.sync.Atomic<i32> = std.sync.Atomic.new(if pool_active { self_fd } else { LIBLLVM_SLOT_CLOSED })
     let parts: Vec<(Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>)> = if workers <= 1u64 {
-        [l.compile_tiles(units, unit_indices, levels, order.view_of(), next, drained, self_slot, .Primary, worker_o, trace, sink)]
+        [l.compile_tiles(units, unit_indices, levels, order.view_of(), next, drained, self_slot, .Primary, worker_o, trace, sink, owned_irs)]
     } else if !pool_active {
         provide { std.tasks.Tasks = std.tasks.PoolTasks } {
             std.tasks.run_workers(workers, |k: u64| -> (Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>) {
                 let role: LibllvmWorkerRole = if k == 0u64 { .Primary } else { .Helper { fd: -1i32 } }
-                l.compile_tiles(units, unit_indices, levels, order.view_of(), next, drained, self_slot, role, worker_o, trace, sink)
+                l.compile_tiles(units, unit_indices, levels, order.view_of(), next, drained, self_slot, role, worker_o, trace, sink, owned_irs)
             })
         }
     } else {
@@ -601,9 +631,9 @@ priv fn libllvm_compile_units_core(l: Llvm, units: [EmittedUnit], unit_indices: 
         let arms = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
             std.tasks.run_workers(2u64, |arm: u64| -> Vec<(Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>)> {
                 if arm == 0u64 {
-                    [l.compile_tiles(units, unit_indices, levels, order.view_of(), next, drained, self_slot, .Primary, worker_o, trace, sink)]
+                    [l.compile_tiles(units, unit_indices, levels, order.view_of(), next, drained, self_slot, .Primary, worker_o, trace, sink, owned_irs)]
                 } else {
-                    l.run_helper_chain(1u64, owner_tid, start, cfg, units, unit_indices, levels, order.view_of(), next, drained, self_slot, worker_o, sink)
+                    l.run_helper_chain(1u64, owner_tid, start, cfg, units, unit_indices, levels, order.view_of(), next, drained, self_slot, worker_o, sink, owned_irs)
                 }
             })
         }
@@ -743,7 +773,7 @@ priv fn libllvm_flatten_arms(move arms: Vec<Vec<(Vec<(u64, LibllvmTileOut)>, Vec
 /// acquires its own slot (and only while more than one unclaimed tile remains). Returns immediately
 /// when `PoolTasks` runs the fork inline on `cfg.owner_tid` or `forker_tid` so a waiting helper can
 /// never block worker 0 or stall a parent helper holding a slot.
-priv fn Llvm.run_helper_chain(l: Llvm, k: u64, forker_tid: u64, start: LibllvmProbeStart, cfg: LibllvmChainCfg, units: [EmittedUnit], unit_indices: [u64], levels: [i32], order: [u64], next: std.sync.Atomic<u64>, drained: std.sync.WaitFlag, self_slot: std.sync.Atomic<i32>, o: ObjOptions, sink: LibllvmTileSink) -> Vec<(Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>)> {
+priv fn Llvm.run_helper_chain(l: Llvm, k: u64, forker_tid: u64, start: LibllvmProbeStart, cfg: LibllvmChainCfg, units: [EmittedUnit], unit_indices: [u64], levels: [i32], order: [u64], next: std.sync.Atomic<u64>, drained: std.sync.WaitFlag, self_slot: std.sync.Atomic<i32>, o: ObjOptions, sink: LibllvmTileSink, owned_irs: Option<std.sync.Mutex<Vec<str>>>) -> Vec<(Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>)> {
     let my_tid = std.perf.thread_id()
     if my_tid == cfg.owner_tid || my_tid == forker_tid { return [] }
     let my_fd: i32 = -1i32
@@ -762,16 +792,16 @@ priv fn Llvm.run_helper_chain(l: Llvm, k: u64, forker_tid: u64, start: LibllvmPr
         return []
     }
     if k + 1u64 >= cfg.workers || order.len - cur <= 1u64 {
-        return [l.compile_tiles(units, unit_indices, levels, order, next, drained, self_slot, .Helper { fd: my_fd }, o, cfg.trace, sink)]
+        return [l.compile_tiles(units, unit_indices, levels, order, next, drained, self_slot, .Helper { fd: my_fd }, o, cfg.trace, sink, owned_irs)]
     }
     let next_cfg = LibllvmChainCfg { js_cap: next_cap, ..cfg }
     // `compile_tiles` releases `my_fd` on exit before `run_workers` waits for helper `k + 1`.
     let arms = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
         std.tasks.run_workers(2u64, |arm: u64| -> Vec<(Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>)> {
             if arm == 0u64 {
-                [l.compile_tiles(units, unit_indices, levels, order, next, drained, self_slot, .Helper { fd: my_fd }, o, cfg.trace, sink)]
+                [l.compile_tiles(units, unit_indices, levels, order, next, drained, self_slot, .Helper { fd: my_fd }, o, cfg.trace, sink, owned_irs)]
             } else {
-                l.run_helper_chain(k + 1u64, my_tid, .Immediate, next_cfg, units, unit_indices, levels, order, next, drained, self_slot, o, sink)
+                l.run_helper_chain(k + 1u64, my_tid, .Immediate, next_cfg, units, unit_indices, levels, order, next, drained, self_slot, o, sink, owned_irs)
             }
         })
     }
@@ -785,7 +815,7 @@ priv fn Llvm.run_helper_chain(l: Llvm, k: u64, forker_tid: u64, start: LibllvmPr
 ///
 /// Under `trace` each compiled tile also leaves a [[LibllvmTileTrace]] row; otherwise the second
 /// vector stays empty and no clock is read.
-priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], levels: [i32], order: [u64], next: std.sync.Atomic<u64>, drained: std.sync.WaitFlag, self_slot: std.sync.Atomic<i32>, role: LibllvmWorkerRole, o: ObjOptions, trace: bool, sink: LibllvmTileSink) -> (Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>) {
+priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], levels: [i32], order: [u64], next: std.sync.Atomic<u64>, drained: std.sync.WaitFlag, self_slot: std.sync.Atomic<i32>, role: LibllvmWorkerRole, o: ObjOptions, trace: bool, sink: LibllvmTileSink, owned_irs: Option<std.sync.Mutex<Vec<str>>>) -> (Vec<(u64, LibllvmTileOut)>, Vec<LibllvmTileTrace>) {
     // Release this worker's cross-process slot as soon as it runs out of tiles so sibling builds
     // reclaim capacity before trailing stragglers finish. On normal exit, worker 0 also signals
     // `drained` and closes `self_slot`, releasing any slot donated by a helper (note `compile_tiles`
@@ -818,6 +848,7 @@ priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], l
             let level = levels[pos]
             let li = libllvm_level_slot(level)
             if dead[li] {
+                if owned_irs is Option.Some(irs) { let _ = libllvm_take_owned_ir(irs, pos) }
                 let (_, failed) = libllvm_level_failed(pos, level)
                 out.push((pos, libllvm_emit_result_to_tile_out(move failed, pos, sink)))
             } else {
@@ -825,6 +856,7 @@ priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], l
                     let made: Option<u64> = try { Option.Some(l.make_machine(libllvm_options_at(o, level))?) } catch {
                         LlvmFault { msg } => {
                             dead[li] = true
+                            if owned_irs is Option.Some(irs) { let _ = libllvm_take_owned_ir(irs, pos) }
                             out.push((pos, libllvm_emit_result_to_tile_out(LlvmEmitResult.Err { msg }, pos, sink)))
                             Option.None
                         }
@@ -833,12 +865,27 @@ priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], l
                 }
                 if tms[li] != 0u64 {
                     let ns = LibllvmPhaseNs {}
-                    let one: LlvmEmitResult = try {
-                        LlvmEmitResult.Ok { bytes: l.compile_unit(units[unit_indices[pos]], libllvm_options_at(o, level), tms[li], trace, mut ns)? }
-                    } catch {
-                        LlvmFault { msg } => LlvmEmitResult.Err { msg }
+                    let ir_bytes: u64 = 0u64
+                    let one: LlvmEmitResult = match owned_irs {
+                        Option.Some(irs) => {
+                            let ir = libllvm_take_owned_ir(irs, pos)
+                            ir_bytes = ir.len
+                            try {
+                                LlvmEmitResult.Ok { bytes: l.compile_unit_owned(move ir, units[unit_indices[pos]].bytes_hex, libllvm_options_at(o, level), tms[li], trace, mut ns)? }
+                            } catch {
+                                LlvmFault { msg } => LlvmEmitResult.Err { msg }
+                            }
+                        }
+                        Option.None => {
+                            ir_bytes = units[unit_indices[pos]].ir.len
+                            try {
+                                LlvmEmitResult.Ok { bytes: l.compile_unit(units[unit_indices[pos]], libllvm_options_at(o, level), tms[li], trace, mut ns)? }
+                            } catch {
+                                LlvmFault { msg } => LlvmEmitResult.Err { msg }
+                            }
+                        }
                     }
-                    if trace { traced.push(LibllvmTileTrace { pos, level, ir_bytes: units[unit_indices[pos]].ir.len, ns }) }
+                    if trace { traced.push(LibllvmTileTrace { pos, level, ir_bytes, ns }) }
                     out.push((pos, libllvm_emit_result_to_tile_out(move one, pos, sink)))
                 }
             }
@@ -1052,6 +1099,75 @@ priv fn Llvm.compile_bytes_with(l: Llvm, ir: str, name: str, o: ObjOptions, tm: 
 /// own `.ll` name, so a worker's loop never copies a symbol string.
 priv fn Llvm.compile_unit(l: Llvm, u: EmittedUnit, o: ObjOptions, tm: u64, trace: bool, mut ns: LibllvmPhaseNs) -> std.bytes.Bytes fails { LlvmFault } {
     l.compile_bytes_with(u.ir, "${u.bytes_hex}.ll", o, tm, trace, mut ns)?
+}
+
+/// Owned-IR variant of [[Llvm.compile_unit]]: drops `ir` immediately after `LLVMParseIRInContext*`
+/// so the IR text is freed before optimization passes and codegen run.
+priv fn Llvm.compile_unit_owned(l: Llvm, move ir: str, bytes_hex: str, o: ObjOptions, tm: u64, trace: bool, mut ns: LibllvmPhaseNs) -> std.bytes.Bytes fails { LlvmFault } {
+    l.compile_bytes_with_owned(move ir, "${bytes_hex}.ll", o, tm, trace, mut ns)?
+}
+
+priv fn Llvm.compile_bytes_with_owned(l: Llvm, move ir: str, name: str, o: ObjOptions, tm: u64, trace: bool, mut ns: LibllvmPhaseNs) -> std.bytes.Bytes fails { LlvmFault } {
+    provide { LlvmC } {
+        let ctx = LlvmC.h0(l.ctx_new)
+        if ctx == 0u64 { fail LlvmFault { msg: "LLVMContextCreate returned null" } }
+        let diag_cell = std.rt.cell_alloc_native(LIBLLVM_DIAG_CELL_BYTES, LIBLLVM_DIAG_CELL_ALIGN)
+        if diag_cell == 0 {
+            LlvmC.v1(l.ctx_free, ctx)
+            fail LlvmFault { msg: "failed to allocate libLLVM diagnostic state" }
+        }
+        std.rt.atomic_store_at<u64>(diag_cell + LIBLLVM_DIAG_SEV_OFF, l.diag_sev, .Relaxed)
+        std.rt.atomic_store_at<u64>(diag_cell + LIBLLVM_DIAG_DESC_OFF, l.diag_desc, .Relaxed)
+        std.rt.atomic_store_at<u64>(diag_cell + LIBLLVM_DIAG_FREE_OFF, l.msg_free, .Relaxed)
+        std.rt.atomic_store_at<u64>(diag_cell + LIBLLVM_DIAG_HIT_OFF, LIBLLVM_DIAG_HIT_NONE, .Relaxed)
+        std.rt.atomic_store_at<u64>(diag_cell + LIBLLVM_DIAG_MSG_OFF, 0, .Relaxed)
+        LlvmC.v3(l.ctx_set_diag, ctx, LlvmC.diag_handler_addr().raw(), diag_cell)
+        let m: u64 = 0u64
+        let outcome: LlvmEmitResult = try {
+            let t0: u64 = if trace { std.rt.monotonic_ns() } else { 0u64 }
+            m = if libllvm_level_is_size(o.level) {
+                let patched = emit_ir_with_size_attr(ir, o.level)
+                ir = ""
+                l.parse_ir(ctx, patched, name)?
+            } else {
+                let parsed = l.parse_ir(ctx, ir, name)?
+                ir = ""
+                parsed
+            }
+            if libllvm_should_discard_value_names(o) {
+                LlvmC.vi(l.ctx_discard_names, ctx, 1i32)
+            }
+            let t1: u64 = if trace { std.rt.monotonic_ns() } else { 0u64 }
+            l.prepare_module_with(m, o, tm)?
+            let t2: u64 = if trace { std.rt.monotonic_ns() } else { 0u64 }
+            let bytes = l.emit_buffer(m, o, tm)?
+            if trace { ns = LibllvmPhaseNs { parse: t1 - t0, passes: t2 - t1, codegen: std.rt.monotonic_ns() - t2 } }
+            LlvmEmitResult.Ok { bytes }
+        } catch {
+            LlvmFault { msg } => LlvmEmitResult.Err { msg }
+        }
+        LlvmC.v3(l.ctx_set_diag, ctx, 0, 0)
+        let diag_hit = std.rt.atomic_load_at<u64>(diag_cell + LIBLLVM_DIAG_HIT_OFF, .Relaxed)
+        let diag_raw = std.rt.atomic_load_at<u64>(diag_cell + LIBLLVM_DIAG_MSG_OFF, .Relaxed)
+        let diag_msg = if diag_raw == 0 {
+            ""
+        } else {
+            let text = libllvm_diag_text(diag_raw) ?? ""
+            LlvmC.v1(l.msg_free, diag_raw)
+            text
+        }
+        std.rt.cell_free_native(diag_cell)
+        if m != 0u64 { LlvmC.v1(l.mod_free, m) }
+        LlvmC.v1(l.ctx_free, ctx)
+        match outcome {
+            .Ok(bytes) => if diag_hit == LIBLLVM_DIAG_HIT_FRAME {
+                fail LlvmFault { msg: "stack frame size exceeds limit: $diag_msg" }
+            } else if diag_hit != LIBLLVM_DIAG_HIT_NONE {
+                fail LlvmFault { msg: "LLVM error: $diag_msg" }
+            } else { bytes }
+            .Err(msg) => fail LlvmFault { msg }
+        }
+    }
 }
 
 /// A fresh `LLVMTargetMachineRef` for `o` (its triple, CPU, features, codegen level, PIC and code
