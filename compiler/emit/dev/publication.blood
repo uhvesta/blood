@@ -43,7 +43,7 @@ pub fn dev_cold(move plan: DevPlan, path: str, move request: DevCold, planner_st
             cache, move source, clang, toolchain, workers, native_pin,
         )?
         if is_projected && pre_ir_writable && pre_ir_key is .Some(k) {
-            blood.dev_arm64.save_pre_ir(cache, k, built, move pre_ir_meta)
+            blood.dev_arm64.save_pre_ir(cache, k, built, pre_ir_meta)
         }
         move built
     }

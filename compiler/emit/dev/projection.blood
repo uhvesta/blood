@@ -554,7 +554,7 @@ priv fn dev_spill_obj_batch(dir: str, file_idx: u32, move objs: Vec<compiler.Obj
     let path = "$dir/batch_${file_idx}.bin"
     provide { std.sys.SystemFs } {
         try {
-            std.sys.Fs.write(path, move buf)?
+            std.sys.Fs.write(path, buf)?
         } catch {
             std.sys.IoError { .. } => fail EmitFault.BodyGap { item: "dev", reason: "cannot write staged object batch" }
         }
@@ -1223,7 +1223,9 @@ priv fn dev_finish_provider_with(target: DevProviderTarget, move checked: DevClo
             let _ = exports.insert(compiler.sym_ident(compiler.unit_sym_text(sym)))
         }
     }
-    let pkg = target.pkg ?? DevPackagePreIr { deps: [], args: [], proved: false }
+    let empty_deps: Vec<u8> = []
+    let empty_args: Vec<str> = []
+    let pkg = target.pkg ?? DevPackagePreIr { deps: empty_deps.view_of(), args: empty_args.view_of(), proved: false }
     let (request, glue) = dev_provider_request_with(
         target.ctx, move inp, checked.optimized, move sources, move bridges,
         move units.edges, root, move units.pool, x64, pkg,
