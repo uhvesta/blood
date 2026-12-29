@@ -65,6 +65,7 @@ Package {
             "compiler/query/cache/blobs.blood",
             "compiler/query/wave.blood",
             "compiler/query/dag_wave.blood",
+            "compiler/query/band_order.blood",
             "compiler/query/cache/verdict.blood",
             "compiler/query/wave/engine.blood",
             "compiler/query/cache/resident.blood",
