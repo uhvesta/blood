@@ -4782,3 +4782,63 @@ test "band 2 rounds pair large Access rings and dag_pair prioritizes larger ring
     assert packets.len() == 1 && packets[0].groups.len() == 1
     assert packets[0].groups[0].members.len() == big_n
 }
+
+test "canonical_cold admits seeded waves while canonical_install preserves std prefix ordinals" {
+    let prefix = StdPrefix {
+        memo_size: 16u64,
+        memo_digest: blood_core.ContentDigest.zero(),
+        memo_root: blood_core.ContentDigest.zero(),
+        intern_len: 10u32,
+        intern_size: 16u64,
+        intern_digest: blood_core.ContentDigest.zero(),
+        members: 1u64,
+        library_digest: blood_core.ContentDigest.zero(),
+    }
+    let req = cutoff_request()
+    let wave = Wave { domains: req.domains, parameters: Map.new(), reconcile: true }
+    let sub_a = InternSubject.Task { subject: .Member(blood_core.DefId { hi: 1, lo: 100 }), specialization: .None }
+    let sub_b = InternSubject.Task { subject: .Member(blood_core.DefId { hi: 1, lo: 200 }), specialization: .None }
+    let make = |reverse: bool| -> Cache {
+        let c = Cache { pin: CacheStamp.zero(), mode: .Incremental, seed: .Some(prefix), library: 7u32 }
+        c.ordinals.prefix = prefix.intern_len
+        c.ordinals.seed_base = prefix.intern_len
+        if reverse {
+            let _ = c.ordinals.from_ord.push(sub_b)
+            let _ = c.ordinals.from_ord.push(sub_a)
+        } else {
+            let _ = c.ordinals.from_ord.push(sub_a)
+            let _ = c.ordinals.from_ord.push(sub_b)
+        }
+        c.rows.push(Row { ordinal: 7u32 })
+        c.rows.push(Row { ordinal: 11u32 })
+        c.rows.push(Row { ordinal: 12u32 })
+        c.index.insert(7u32, 0u64)
+        c.index.insert(11u32, 1u64)
+        c.index.insert(12u32, 2u64)
+        c
+    }
+    let c1 = make(false)
+    let c2 = make(true)
+    assert canonical_cold(c1, wave)
+    assert canonical_cold(c2, wave)
+    canonical_install(mut c1, wave, 1u64)
+    canonical_install(mut c2, wave, 1u64)
+    // Prefix ordinal (<= intern_len) and cache.library stay untouched.
+    assert c1.library == 7u32 && c2.library == 7u32
+    assert c1.rows[0].ordinal == 7u32 && c2.rows[0].ordinal == 7u32
+    // Newly interned suffix ordinals (> intern_len) converge to the same canonical order.
+    assert c1.ordinals.from_ord == c2.ordinals.from_ord
+}
+
+test "sort_access_band orders ready Access claims bottom-up by depth and readers" {
+    let f = ReadyFrontier { bands: [[] for _ in 0..14], at: Vec.filled(14, 0u64) }
+    let root = f.enqueue(member_product(blood_core.DefId { hi: 2, lo: 1 }, .Access), 0)
+    let mid_no_readers = f.enqueue(member_product(blood_core.DefId { hi: 2, lo: 2 }, .Access), 2)
+    let mid_with_readers = f.enqueue(member_product(blood_core.DefId { hi: 2, lo: 3 }, .Access), 2)
+    let leaf = f.enqueue(member_product(blood_core.DefId { hi: 2, lo: 4 }, .Access), 4)
+    f.todo[mid_with_readers].readers.push(root)
+    let band = member_rank(.Access)
+    let next_at = sort_access_band(mut f.bands[band], f.at[band], f.todo.view_of())
+    assert next_at == 0
+    assert f.bands[band] == [leaf, mid_with_readers, mid_no_readers, root]
+}
