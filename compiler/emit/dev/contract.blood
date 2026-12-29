@@ -160,6 +160,38 @@ pub struct DevContract {
     std_dev_runtime: Option<blood.dev.Layer1Ref> = .None
 }
 
+/// Lightweight metadata extracted from [[DevContract]] without `selection: DevTarget`,
+/// avoiding whole-batch clones when cold paths need contract fields alongside `mut selection`.
+priv struct DevContractMeta {
+    priv is_single: bool
+    priv fence: blood.Hash
+    priv provider: blood.Hash
+    priv backend: DevBackend
+    priv target: str
+    priv emitter: compiler.UnitEmitterId
+    priv purpose: blood.drive_core.EmitPurpose
+    priv clang: str
+    priv cache: str
+    priv jobs: u64
+    priv std_dev_runtime: Option<blood.dev.Layer1Ref> = .None
+}
+
+priv fn dev_contract_meta(c: DevContract) -> DevContractMeta {
+    DevContractMeta {
+        is_single: c.selection is .Single,
+        fence: c.fence,
+        provider: c.provider,
+        backend: c.backend,
+        target: c.target.clone(),
+        emitter: c.emitter.clone(),
+        purpose: c.purpose,
+        clang: c.clang.clone(),
+        cache: c.cache.clone(),
+        jobs: c.jobs,
+        std_dev_runtime: c.std_dev_runtime.clone(),
+    }
+}
+
 /// The complete, inexpensive metadata plus locations. UnitInputs are pulled
 /// from the selected facets *only* for the direct cut or for changed readers.
 pub struct DevSelection {

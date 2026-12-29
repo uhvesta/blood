@@ -659,7 +659,7 @@ priv fn selection_try_standalone(
     .None
 }
 
-priv fn selection_load_fast_layer1(c: DevContract, host_cache_access: HostCacheAccess) -> Option<(ResolvedLayer1, Layer1Index)> needs { std.os.Libc } {
+priv fn selection_load_fast_layer1(c: DevContractMeta, host_cache_access: HostCacheAccess) -> Option<(ResolvedLayer1, Layer1Index)> needs { std.os.Libc } {
     match c.std_dev_runtime {
         .Some(r) if r.from_std_store || host_cache_access is .ReadWrite => {
             match load_verified_layer1(r.dir, .Some(r.exports_digest), !r.from_std_store, r.from_std_store) {
@@ -778,11 +778,11 @@ priv fn selection_decline_dynamic(
     .Declined { prepared: .Some(SelectionPrepared { prep, checked_layer1 }), layer1: (l1, l1_idx), reused }
 }
 
-/// Borrowed contract, output destination, cache policy, and start time for
+/// Borrowed contract metadata, output destination, cache policy, and start time for
 /// [[selection_try_dynamic_layer1]].
 @derive(Copy)
 priv struct SelectionDynamicCtx {
-    priv c: view DevContract
+    priv c: view DevContractMeta
     priv stream: view Option<DevStream>
     priv path: view str
     priv host_cache: view Option<str>
@@ -869,7 +869,7 @@ priv fn selection_try_dynamic_layer1(
     }
 }
 
-priv fn selection_resolve_provider_layer1(c: DevContract, host_cache: Option<str>, host_cache_access: HostCacheAccess) -> Option<(ResolvedLayer1, Layer1Index)> needs { std.os.Libc, std.sys.Fs } {
+priv fn selection_resolve_provider_layer1(c: DevContractMeta, host_cache: Option<str>, host_cache_access: HostCacheAccess) -> Option<(ResolvedLayer1, Layer1Index)> needs { std.os.Libc, std.sys.Fs } {
     let l1_cache = dev_layer1_cache_dir(c.cache, host_cache, host_cache_access)
     match dev_resolve_layer1_x64(c.std_dev_runtime, .None, .None, l1_cache, c.clang, c.target, c.emitter, c.jobs, host_cache_access) {
         .Some(l1) => {
@@ -919,7 +919,7 @@ priv fn selection_project_cold(
                                         bundle, ctx: r.ctx, backend: "x64", x64: true,
                                     },
                                     move r.checked, move inp, move r.units,
-                                    move selection.sources.clone(), mut dir,
+                                    std.mem.replace<Map<blood.link.UnitId, compiler.UnitSource>>(mut selection.sources, Map.new()), mut dir,
                                     DevProviderTimings {
                                         start: env.start, planned, verified,
                                         lower: r.lower, native: r.native,
@@ -947,7 +947,8 @@ priv fn selection_project_cold(
                             let (_, inp, _, _) = emit_build_direct_input(move prog, env.c.purpose, env.c.clang, env.cc, env.c.cache, env.c.emitter, env.c.jobs, env.host_cache)?
                             inp.host_cache_access = env.host_cache_access
                             let job = DevProjectJob { publish: .SelectionClosed, start: env.start, planned, verified }
-                            dev_project_checked_with(bundle, move checked, move inp, move selection.sources.clone(), move job, mut dir, .Some((l1, l1_idx)))?
+                            let sources = std.mem.replace<Map<blood.link.UnitId, compiler.UnitSource>>(mut selection.sources, Map.new())
+                            dev_project_checked_with(bundle, move checked, move inp, move sources, move job, mut dir, .Some((l1, l1_idx)))?
                         }
                     }
                 }
@@ -959,7 +960,7 @@ priv fn selection_project_cold(
                             dev_finish_provider(
                                 DevProviderTarget { bundle, ctx, backend: "x64", x64: true },
                                 move prep_checked, move inp, move units,
-                                move selection.sources.clone(), mut dir,
+                                std.mem.replace<Map<blood.link.UnitId, compiler.UnitSource>>(mut selection.sources, Map.new()), mut dir,
                                 DevProviderTimings {
                                     start: env.start, planned, verified, lower, native,
                                 },
@@ -987,8 +988,9 @@ priv fn selection_project_cold(
                         let job = DevProjectJob {
                             publish: .SelectionClosed, start: env.start, planned, verified,
                         }
+                        let sources = std.mem.replace<Map<blood.link.UnitId, compiler.UnitSource>>(mut selection.sources, Map.new())
                         dev_project_checked_with(
-                            bundle, move checked, move inp, move selection.sources.clone(),
+                            bundle, move checked, move inp, move sources,
                             move job, mut dir, .None,
                         )?
                     }
@@ -1001,7 +1003,7 @@ priv fn selection_project_cold(
 }
 
 priv fn selection_publish_x64_provider(
-    c: DevContract,
+    c: DevContractMeta,
     stream: Option<DevStream>,
     path: str,
     move cc: CcIdentity,
@@ -1044,7 +1046,7 @@ priv fn selection_arm64_fault_decline(move err: blood.dev.BackendFault) -> DevCo
 }
 
 priv fn selection_publish_arm64_provider(
-    c: DevContract,
+    c: DevContractMeta,
     stream: Option<DevStream>,
     path: str,
     move package: DevPackage,
@@ -1117,12 +1119,12 @@ priv fn selection_cold(
     mut release: DevSessionRelease,
 ) -> DevPublished
     needs { std.os.Libc, std.sys.Fs, DevProviderProbe } fails { EmitFault, DevColdDecline } {
-    let c = selection.contract.clone()
+    let c = dev_contract_meta(selection.contract)
     let dir = DevDirectory { provider: c.provider }
     let prepared: Option<SelectionPrepared> = .None
     let reused: Option<(DirectWorkerCtx, DirectEmitInput, DevUnits, u64, u64)> = .None
     let scc = x64_standalone_cc(c.target)
-    if c.backend is .X64 && c.selection is .Single && c.purpose is .Dev && path != "" && x64_standalone_requested() {
+    if c.backend is .X64 && c.is_single && c.purpose is .Dev && path != "" && x64_standalone_requested() {
         if selection_try_standalone(
             mut cs, mut selection,
             SelectionStandaloneEnv { stream, path, scc, host_cache, host_cache_access, start, strict },
@@ -1131,7 +1133,7 @@ priv fn selection_cold(
             return published
         }
     }
-    let layer1_eligible = c.backend is .X64 && c.selection is .Single && c.purpose is .Dev && package.args.len() == 0u64 && package.dependencies.len() == 0u64
+    let layer1_eligible = c.backend is .X64 && c.is_single && c.purpose is .Dev && package.args.len() == 0u64 && package.dependencies.len() == 0u64
     // Direct dynamic PIE fast path against a verified Layer 1 runtime (zero clang/lld/worker).
     let fast_l1: Option<(ResolvedLayer1, Layer1Index)> = if layer1_eligible && path != "" { selection_load_fast_layer1(c, host_cache_access) } else { .None }
     let dyn_reused: Option<SelectionDynamicReused> = .None

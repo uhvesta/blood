@@ -222,3 +222,57 @@ test "DevSessionRelease defaults to disabled and unreleased with no fallback bun
     assert !enabled.released
     assert enabled.fallback_closed is .None
 }
+
+test "dev_contract_meta preserves contract metadata without cloning selection" {
+    let prod = blood.query.member_product(blood_core.DefId { hi: 1, lo: 73 }, .Link)
+    let fence = index_test_hash(74)
+    let provider = index_test_hash(75)
+    let emitter = compiler.unit_emitter_id(blood.Hash.def(index_test_hash(71)), "")?
+    let contract = DevContract {
+        selection: .Single(prod),
+        fence,
+        provider,
+        backend: .Arm64,
+        target: "aarch64-apple-darwin",
+        emitter: emitter.clone(),
+        purpose: .Test,
+        clang: "/usr/bin/clang",
+        cache: "/tmp/objs",
+        jobs: 8u64,
+        std_dev_runtime: .None,
+    }
+    let meta = dev_contract_meta(contract)
+    assert meta.is_single
+    assert meta.fence == fence
+    assert meta.provider == provider
+    assert meta.backend is .Arm64
+    assert meta.target == "aarch64-apple-darwin"
+    assert meta.emitter == emitter
+    assert meta.purpose is .Test
+    assert meta.clang == "/usr/bin/clang"
+    assert meta.cache == "/tmp/objs"
+    assert meta.jobs == 8u64
+    assert meta.std_dev_runtime is .None
+}
+
+test "compiler/emit/dev non-test sources never clone selection.contract" {
+    let forbidden = ["selection", ".", "contract", ".", "clone"]
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = "${emit_dev_repo_root()}/compiler/emit/dev"
+        let entries = std.sys.Fs.list(dir)?
+        let names: Vec<str> = [
+            e.name.clone() for e in entries
+            if e.kind is .File && e.name.ends_with(".blood")
+                && !blood.drive_core.is_test_file_path("compiler/emit/dev/${e.name}")
+        ]
+        assert names.len() >= 1
+        for name in names {
+            let text = std.sys.Fs.read_text("$dir/$name")?
+            let tokens = blood.parse_lex(text)?
+            let view = tokens.view_of()
+            for i in 0..view.len() {
+                assert !tokens_match_texts(view, i, forbidden)
+            }
+        }
+    }
+}
