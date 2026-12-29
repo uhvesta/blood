@@ -1030,12 +1030,19 @@ priv fn selection_publish_x64_provider(
         .None => .None
     }
     let pub_tool = pre_tool.clone()
-    let idx = DevSnapshot { cc: cc.clone(), directory: dir, entries, image: .X64(image), apple_objc, layer1: snap_l1 }
-    let indexed = dev_hot_create_with(stream, idx, c.clang, move pre_tool)
-    if idx.image is .X64(x) { x64_report(x, ack, lowered, .Cold, tools, indexed, false, timings, start) }
+    let (indexed, out_image) = if stream is .Some(_) {
+        let idx = DevSnapshot { cc: cc.clone(), directory: dir, entries, image: .X64(image), apple_objc, layer1: snap_l1 }
+        let ok = dev_hot_create_with(stream, idx, c.clang, move pre_tool)
+        let DevSnapshot { image: img_enum, .. } = move idx
+        (ok, img_enum)
+    } else {
+        { let _dead_dir = move dir; let _dead_entries = move entries }
+        (false, DevImage.X64(image))
+    }
+    if out_image is .X64(x) { x64_report(x, ack, lowered, .Cold, tools, indexed, false, timings, start) }
     let provider_tool = selection_pinned_provider_tool(indexed, stream is .Some, true, c.clang, c.target, move pub_tool)
     let provider_cc: Option<CcIdentity> = if provider_tool is .Some(_) { .Some(cc) } else { .None }
-    DevPublished { image: idx.image, primary_digest, companions, provider_tool, provider_cc }
+    DevPublished { image: out_image, primary_digest, companions, provider_tool, provider_cc }
 }
 
 priv fn selection_arm64_fault_decline(move err: blood.dev.BackendFault) -> DevColdDecline {
@@ -1056,13 +1063,21 @@ priv fn selection_publish_arm64_provider(
     move projection: DevProjection,
     start: u64,
 ) -> DevPublished needs { std.os.Libc, std.sys.Fs } fails { EmitFault, DevColdDecline } {
-    let lowered = projection.objects.len()
-    let timings = projection.timings.clone()
+    let DevProjection { objects, request, timings, .. } = move projection
+    let lowered = objects.len()
     if cc.trust is .Unverified { fail DevColdDecline { kind: .Transient, reason: "unverified compiler default config" } }
-    let apple_objc = projection.request.source.rt.apple_objc
+    let apple_objc = request.source.rt.apple_objc
     let output = if stream is .Some(held) { held.path.clone() } else { path.clone() }
-    let staged = DevPlan.Projected { objects: projection.objects, directory: dir }
-    let request = projection.request
+    // When no hot-patch stream is active, `dev_hot_create_with` is a no-op and `dev_cold` never
+    // reads `directory` on `.Projected`, so drop the full `DevDirectory` before provisioning and
+    // publishing objects.
+    let cold_dir = if stream is .Some(_) {
+        move dir
+    } else {
+        { let _dead_dir = move dir }
+        DevDirectory { provider: c.provider }
+    }
+    let staged = DevPlan.Projected { objects, directory: cold_dir }
     dev_attach(mut request, move package)
     let cold = try { dev_cold(move staged, output, move request, c.fence)? } catch {
         blood.dev.BackendFault.InvalidIr(text) => {
@@ -1079,10 +1094,17 @@ priv fn selection_publish_arm64_provider(
     }
     let built = cold ?? fail DevColdDecline { kind: .Layout, reason: "cold target" }
     let pub_tool = pre_tool.clone()
-    let idx = DevSnapshot { cc: cc.clone(), directory: built.directory, image: .Arm64(built.image), apple_objc }
-    let indexed = dev_hot_create_with(stream, idx, c.clang, move pre_tool)
-    let .Arm64(image) = idx.image else {
-        fail DevColdDecline { kind: .Transient, reason: "bad target" }
+    let (indexed, image) = if stream is .Some(_) {
+        let idx = DevSnapshot { cc: cc.clone(), directory: built.directory, image: .Arm64(built.image), apple_objc }
+        let ok = dev_hot_create_with(stream, idx, c.clang, move pre_tool)
+        let DevSnapshot { image: img_enum, .. } = move idx
+        let .Arm64(img) = move img_enum else {
+            fail DevColdDecline { kind: .Transient, reason: "bad target" }
+        }
+        (ok, img)
+    } else {
+        let DevIndex { image: img, .. } = move built
+        (false, img)
     }
     dev_stats("backend=arm64 mode=cold route=query indexed=$indexed $timings functions=$lowered bytes=${image.stats.bytes_compiled} pages=${image.stats.pages_rehashed} total_ns=${std.rt.monotonic_ns() - start}")
     let sealed_runtime = dev_generation("${image.imports.rpath}/${blood.dev_arm64.DEV_DYLIB}")
@@ -1408,6 +1430,18 @@ pub fn dev_selection_batch_image_with_release(mut cs: blood.query.QuerySession, 
             .Some(pub_img) => .Some(pub_img.image)
             .None => .None
         }
+    }
+}
+
+/// Drop patch-only function table metadata from a published [[DevImage]] before retaining it for
+/// test execution (where only the executable path, Mach-O layout, and runtime imports are read).
+pub fn dev_image_trim_for_exec(move image: DevImage) -> DevImage {
+    match move image {
+        .Arm64(img) => {
+            img.functions = Map.new()
+            DevImage.Arm64(img)
+        }
+        .X64(img) => DevImage.X64(img)
     }
 }
 
