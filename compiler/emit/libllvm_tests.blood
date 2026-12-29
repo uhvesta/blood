@@ -1025,7 +1025,14 @@ test "libllvm_compile_and_write_units_tiered_owned drains owned IR slots and wri
         // Clear `units[*].ir` to prove `libllvm_compile_and_write_units_tiered_owned` reads only `owned_irs`.
         for idx in 0u64..units.len() { units[idx].ir = "" }
         let owned_irs: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(move ir_pool)
-        let streamed = libllvm_compile_and_write_units_tiered_owned(l, units.view_of(), jobs.view_of(), unit_indices.view_of(), levels.view_of(), host, .LocalOnly, owned_irs)?
+        let streamed = try {
+            libllvm_compile_and_write_units_tiered_owned(l, units.view_of(), jobs.view_of(), unit_indices.view_of(), levels.view_of(), host, .LocalOnly, owned_irs)?
+        } catch {
+            err => {
+                let _ = std.sync.Mutex.into_inner<Vec<str>>(move owned_irs)
+                fail err
+            }
+        }
         let drained = std.sync.Mutex.into_inner<Vec<str>>(move owned_irs)
         assert drained.len() == units.len()
         for idx in 0u64..drained.len() { assert drained[idx].len == 0u64 }
@@ -1057,7 +1064,14 @@ test "libllvm_compile_and_write_units_tiered_owned drains owned IR slots and wri
         let bad_indices: Vec<u64> = [0u64, 1u64]
         let bad_levels: Vec<i32> = [0i32, 0i32]
         let bad_owned: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(move bad_irs)
-        let bad_out = libllvm_compile_and_write_units_tiered_owned(l, bad_units.view_of(), bad_jobs.view_of(), bad_indices.view_of(), bad_levels.view_of(), host, .LocalOnly, bad_owned)?
+        let bad_out = try {
+            libllvm_compile_and_write_units_tiered_owned(l, bad_units.view_of(), bad_jobs.view_of(), bad_indices.view_of(), bad_levels.view_of(), host, .LocalOnly, bad_owned)?
+        } catch {
+            err => {
+                let _ = std.sync.Mutex.into_inner<Vec<str>>(move bad_owned)
+                fail err
+            }
+        }
         let bad_drained = std.sync.Mutex.into_inner<Vec<str>>(move bad_owned)
         assert bad_drained.len() == 2u64
         assert bad_drained[0].len == 0u64 && bad_drained[1].len == 0u64
