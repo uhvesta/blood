@@ -1335,7 +1335,8 @@ priv fn dev_image_for(mut cs: blood.query.QuerySession, move contract: DevContra
         return selection_decline_published("unprovable package link inputs", strict)?
     }
     let fd: Option<blood.host.Lock> = if stream is .Some(held) {
-        let .Some(locked) = dev_lock(held) else {
+        let locked_opt: Option<blood.host.Lock> = try { .Some(dev_lock(held)?) } catch { std.sys.IoError { .. } => .None }
+        let .Some(locked) = move locked_opt else {
             release.fallback_sources = .Some(move sources)
             return selection_decline_published("image lock", strict)?
         }
@@ -1416,8 +1417,16 @@ pub fn dev_selection_image(mut cs: blood.query.QuerySession, product: blood_core
     let stream = dev_stream_for(product, purpose, opts, identity.emitter, identity.image, path, true)
     let contract = dev_image_contract(cs, .Single(product), backend, purpose, opts, identity, selection_provider(link))
     if stream is .Some(held) && !blood.drive_core.env_is_one("BLOOD_DEV_FRESH") {
-        if selection_patch_with(mut cs, contract, link.units, sources, held, path, start, strict)? is .Some(published) {
-            return .Some(published)
+        let locked_opt: Option<blood.host.Lock> = try { .Some(dev_lock(held)?) } catch { std.sys.IoError { .. } => .None }
+        match move locked_opt {
+            .Some(locked) => {
+                let fd: Option<blood.host.Lock> = .Some(move locked)
+                defer { dev_unlock(move fd) }
+                if selection_patch_with(mut cs, contract, link.units, sources, held, path, start, strict)? is .Some(published) {
+                    return .Some(published)
+                }
+            }
+            .None => {}
         }
     }
     let no_release = DevSessionRelease {}
