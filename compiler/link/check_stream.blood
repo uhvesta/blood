@@ -199,7 +199,7 @@ pub fn LinkCheckSession.place_unit_header(mut sess: LinkCheckSession, pos: u64, 
     }
     sess.unit_ids.push(lu.id)
     sess.unit_syms.push(lu.symbol.clone())
-    sess.unit_type_maps.append_copy(types.view_of())
+    sess.unit_type_maps.append_copy(types)
     sess.unit_type_offsets.push(sess.unit_type_maps.len())
     if lu.nominals.len() > 0 { sess.keys.append_cloned(lu.nominals) }
     if unit_has_callback_result(u) {
@@ -474,7 +474,7 @@ pub fn LinkCheckSession.finish_tables(
     sess.const_defs = []
     sess.const_syms = []
     sess.def_rows = Map.new()
-    sess.env_work = blood.Sigs {}
+    sess.env_work = blood.Sigs.empty()
     sess.probe = []
 
     // Layout and entry checks (matching link_bir_named).
