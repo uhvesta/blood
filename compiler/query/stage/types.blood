@@ -962,12 +962,24 @@ priv fn qt_types_check<R: blood_core.Reads + FrontReads>(
     let demand_mode: blood.check.ImplDemandMode = if w.impl_mode is .Demand {
         if allow_defer { .Defer } else { .Record }
     } else { .Off }
-    let outcome = blood.check.check_subject_with_sig_mut_rows(
-        move draft, move env, .Some(subject), own_sig, names.home, names.own_path, .Some(trust),
-        move check_meta, .Some(own_pkg_id), mut names.row_pkgs, mut names.row_trusts,
-        own_ns, mut names.row_ns, visibility, move row_vis, target, writer_test_caps,
-        member.derive_sealed_trait, demand_mode,
-    )
+    let outcome = if demand_mode is .Defer {
+        blood.check.check_subject_with_sig_mut_rows(
+            move draft, move env, .Some(subject), own_sig, names.home, names.own_path, .Some(trust),
+            move check_meta, .Some(own_pkg_id), mut names.row_pkgs, mut names.row_trusts,
+            own_ns, mut names.row_ns, visibility, move row_vis, target, writer_test_caps,
+            member.derive_sealed_trait, demand_mode,
+        )
+    } else {
+        let moved_pkgs = std.mem.replace<Vec<blood.PackageId>>(mut names.row_pkgs, [])
+        let moved_trusts = std.mem.replace<Vec<blood.PackageTrust>>(mut names.row_trusts, [])
+        let moved_ns = std.mem.replace<Vec<Option<str>>>(mut names.row_ns, [])
+        blood.check.check_subject_with_sig(
+            move draft, move env, .Some(subject), own_sig, names.home, names.own_path, .Some(trust),
+            move check_meta, .Some(own_pkg_id), move moved_pkgs, move moved_trusts,
+            own_ns, move moved_ns, visibility, move row_vis, target, writer_test_caps,
+            member.derive_sealed_trait, demand_mode,
+        )
+    }
     qt_map_outcome(mut ctx, w, names, base_slots, move outcome, move impl_written_ops)?
 }
 

@@ -28,7 +28,7 @@ priv fn stage_roots_check() -> Vec<str> {
     [
         "blood.query.front_run_types",
         "blood.query.front_load_closure_with",
-        "blood.check.check_subject_with_sig_mut_rows",
+        "blood.check.check_subject_with_sig",
         "blood.check.check_contract_totality_cfg",
         "blood.check.check_call_preconditions_cfg",
     ]
