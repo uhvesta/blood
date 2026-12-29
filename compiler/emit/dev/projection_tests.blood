@@ -247,7 +247,7 @@ test "dev_contract_meta preserves contract metadata without cloning selection" {
     assert meta.provider == provider
     assert meta.backend is .Arm64
     assert meta.target == "aarch64-apple-darwin"
-    assert meta.emitter == emitter
+    assert blood_core.packed(meta.emitter) == blood_core.packed(emitter)
     assert meta.purpose is .Test
     assert meta.clang == "/usr/bin/clang"
     assert meta.cache == "/tmp/objs"
