@@ -3211,6 +3211,7 @@ priv fn finish_wave_scratch(mut wave: Wave, is_roots: bool) {
     wave.memo = move kept
     wave.pending = []
     if wave.issues.len() != 0 || wave.gap is .Some { wave.planner = PlannerTrace {} }
+    if release_should_trim(std.perf.rss_bytes()) { let _ = std.rt.trim_heap() }
 }
 
 /// Evaluate additional deduplicated `.Roots` on a clean, pinned `.ReadOnly` wave without
@@ -4046,12 +4047,17 @@ fn ReadyFrontier.children(mut f: ReadyFrontier, wave: Wave, link: u64, dep: bloo
 /// Replay what a demanded std instance calls, transitively. A close walk reads that whole
 /// closure and would otherwise block and restart once per call depth. `replay_std` serves only
 /// proven rows, so this changes no answer. A callee that already has a claim is left to it.
+/// Also open the lazy `.Instance` facets on `root` and each replayed callee so the waiting
+/// close/bake worker does not restart once per callee just to materialize its body.
 priv fn ReadyFrontier.replay_std_callees(f: ReadyFrontier, mut cache: Cache, mut wave: Wave, root: blood_core.Product) needs { std.sys.Fs } fails { QueryFault } {
     let todo: Vec<blood_core.Product> = [root]
     let at: u64 = 0
     while at < todo.len() {
         let p = todo[at]
         at += 1
+        for facet in [blood_core.Facet.CheckedUnit, .Body, .Abi, .Failure] {
+            open_facet(mut cache, mut wave, output_key(p, facet))?
+        }
         let decoded: Option<Vec<UnitCall>> = .None
         let _ = wave_computed_with(wave, p, |rows: [blood_core.Output]| {
             for out in rows {

@@ -145,9 +145,14 @@ struct DagFront {
     bindings: Set<blood_core.DefId> = Set.new()
 }
 
+/// Periodically return freed heap pages during large DAG waves so transient worker
+/// allocations do not accumulate in macOS `libmalloc` magazines.
+priv const DAG_TRIM_PACKETS: u64 = 128
+
 /// Thread 0's bookkeeping for one DAG wave.
 struct DagSched {
     width: u64
+    accepted_packets: u64 = 0
     // The newest epoch, the raw box of the view that publishes it (0 before the first), and how
     // many running packets still read each older or current epoch.
     epoch: u64 = 0
@@ -900,6 +905,10 @@ fn dag_accept<S: blood_core.Stage<WaveRecorder> + std.Copy>(
     if shared && sched.share {
         lane.trim(sched.width, true)
         sched.lanes.push(move lane)
+    }
+    sched.accepted_packets += 1
+    if sched.accepted_packets % DAG_TRIM_PACKETS == 0 && release_should_trim(std.perf.rss_bytes()) {
+        let _ = std.rt.trim_heap()
     }
 }
 
