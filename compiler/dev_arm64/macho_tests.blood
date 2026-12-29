@@ -138,13 +138,11 @@ test "import_plan_with_layer1 and mach_header emit third LC_LOAD_DYLIB and resol
     let header = mach_header(m, imports)?
     assert header.len() <= stub_start(imports)
     // ncmds = 14 base + 2 (Runtime dylib + rpath) + 2 (Layer1 dylib + rpath) = 18
-    assert header.get_u32_le(16) == 18u32
-    let img = std.bytes.Bytes.zeroed(m.size)
-    img.copy_from_slice(0, header.view_of(), 0, header.len())
-    chained_imports(mut img, m, imports)
+    assert std.bytes.load_u32_le(header.view_of(), 16) == 18u32
+    let img = new_image(m, imports)?
     let binds = m.link + bind_start((m.data - m.got) / VM_PAGE)
     for i in 0..imports.names.len() {
-        let bind = img.get_u32_le(binds + 4 * i)
+        let bind = std.bytes.load_u32_le(img.view_of(), binds + 4 * i)
         assert (bind & 255u32) == library_ordinal(imports.names[i].provider)
     }
 
