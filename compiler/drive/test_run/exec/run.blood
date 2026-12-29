@@ -552,8 +552,12 @@ fn k2_prepare_choice_cohort(
             cohorts.scratch_dirs.push(snap_dir)
             let _ = blood.drive_core.advance_span(mut prof, mut phase, .Emit)
             let capture: NativeProofCapture = if env.cold { .Off } else { k2_verdicts_proof_capture(disk, h, native, env.hit.id) }
+            let (host_cache, host_cache_access) = k2_test_direct_host_cache(h, env.cold)
+            let objs_lease = acquire_objs_read_lease(host_cache, host_cache_access)
+            defer release_objs_read_lease(move objs_lease)
+            let eff_host_cache = leased_host_cache(host_cache, host_cache_access, objs_lease)
             let (assembled, link_obs) = try {
-                qv2_host_batch_image(mut cs, mut disk, h.identity, move sub_batch, .Test, native, sources, dev_cache, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture)?
+                qv2_host_batch_image(mut cs, mut disk, h.identity, move sub_batch, .Test, native, sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture)?
             } catch {
                 f => {
                     k2_verdicts_invalidate_native_routes(mut h.verdicts, native, .Declined)
@@ -705,8 +709,12 @@ fn k2_prepare_choice(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Sess
         let dest = "$tests_dir/${blood.drive_core.runner_bin_name(t.cone.cone_obj_digest.hex(), t.target)}"
         let _ = blood.drive_core.advance_span(mut prof, mut phase, .Emit)
         let capture: NativeProofCapture = if ctx.cold { .Off } else { k2_verdicts_proof_capture(disk, h, native, hit.id) }
+        let (host_cache, host_cache_access) = k2_test_direct_host_cache(h, ctx.cold)
+        let objs_lease = acquire_objs_read_lease(host_cache, host_cache_access)
+        defer release_objs_read_lease(move objs_lease)
+        let eff_host_cache = leased_host_cache(host_cache, host_cache_access, objs_lease)
         let (assembled, link_obs) = try {
-            qv2_host_image(mut cs, mut disk, h.identity, product, link, .Test, native, sources, dev_cache, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture)?
+            qv2_host_image(mut cs, mut disk, h.identity, product, link, .Test, native, sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture)?
         } catch {
             f => {
                 k2_verdicts_invalidate_native_routes(mut h.verdicts, native, .Declined)
