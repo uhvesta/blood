@@ -4796,7 +4796,7 @@ test "canonical_cold admits seeded waves while canonical_install preserves std p
     let wave = Wave { domains: req.domains, parameters: Map.new(), reconcile: true }
     let sub_a = InternSubject.Member(blood_core.DefId { hi: 1, lo: 100 })
     let sub_b = InternSubject.Member(blood_core.DefId { hi: 1, lo: 200 })
-    let c1 = Cache { pin: CacheStamp.zero(), mode: .Incremental, seed: .Some(prefix), library: 7u32 }
+    let c1 = Cache { pin: CacheStamp {}, mode: .Incremental, seed: .Some(prefix), library: 7u32 }
     c1.ordinals.prefix = prefix.intern_len
     c1.ordinals.seed_base = prefix.intern_len
     c1.ordinals.from_ord.push(sub_a.clone())
@@ -4807,7 +4807,7 @@ test "canonical_cold admits seeded waves while canonical_install preserves std p
     c1.index.insert(7u32, 0u64)
     c1.index.insert(11u32, 1u64)
     c1.index.insert(12u32, 2u64)
-    let c2 = Cache { pin: CacheStamp.zero(), mode: .Incremental, seed: .Some(prefix), library: 7u32 }
+    let c2 = Cache { pin: CacheStamp {}, mode: .Incremental, seed: .Some(prefix), library: 7u32 }
     c2.ordinals.prefix = prefix.intern_len
     c2.ordinals.seed_base = prefix.intern_len
     c2.ordinals.from_ord.push(sub_b)
@@ -4827,6 +4827,43 @@ test "canonical_cold admits seeded waves while canonical_install preserves std p
     assert c1.rows[0].ordinal == 7u32 && c2.rows[0].ordinal == 7u32
     // Newly interned suffix ordinals (> intern_len) converge to the same canonical order.
     assert c1.ordinals.from_ord == c2.ordinals.from_ord
+}
+
+test "Bake claims follow transitive Instance.Calls through wake before re-running" {
+    let req = cutoff_request()
+    let wave = Wave { domains: req.domains, parameters: Map.new(), reconcile: true }
+    let id_const = blood_core.DefId { hi: 1, lo: 501 }
+    let id_callee = blood_core.DefId { hi: 1, lo: 502 }
+    let bake_p = member_product(id_const, .Bake)
+    let inst_a = member_product(id_const, .Instance)
+    let inst_b = member_product(id_callee, .Instance)
+    let calls_a: Vec<UnitCall> = [UnitCall { id: blood.zero_hash(), key: DevKey { id: id_callee } }]
+    let calls_a_bytes = blood_core.packed(calls_a)
+    let calls_b: Vec<UnitCall> = []
+    let calls_b_bytes = blood_core.packed(calls_b)
+
+    let f = ReadyFrontier { bands: [[] for _ in 0..14], at: Vec.filled(14, 0u64) }
+    let bi = f.enqueue(bake_p, 1)
+    let ia = f.enqueue(inst_a, 2)
+    f.bands[member_rank(.Bake)].clear()
+    f.todo[bi].follow_budget = 4
+    f.todo[bi].followed = 1
+    f.todo[bi].needs = 1
+    f.todo[ia].readers.push(bi)
+    f.following.insert(CallEdge { link: bi, callee: ia }, .None)
+
+    // Settling `inst_a` must follow its `.Calls` edge to `inst_b` and keep `bake_p` waiting.
+    wave.computed.insert(inst_a, [blood_core.Output { facet: .Calls, answer: .Ready(calls_a_bytes) }])
+    f.wake(wave)?
+    assert f.index.contains(inst_b)
+    assert f.todo[bi].needs == 1
+    assert f.bands[member_rank(.Bake)].len() == 0
+
+    // Once `inst_b` settles with no further calls, `bake_p` wakes ready to run once.
+    wave.computed.insert(inst_b, [blood_core.Output { facet: .Calls, answer: .Ready(calls_b_bytes) }])
+    f.wake(wave)?
+    assert f.todo[bi].needs == 0
+    assert f.bands[member_rank(.Bake)].len() == 1 && f.bands[member_rank(.Bake)][0] == bi
 }
 
 test "sort_access_band orders ready Access claims bottom-up by depth and readers" {

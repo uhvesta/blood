@@ -1,0 +1,52 @@
+namespace blood.query;
+
+/// Bands whose ready claims benefit from bottom-up dependency ordering:
+/// `.Contract` (phase 3), `.Check` (phase 5), and `.Access` (phase 4).
+priv fn should_order_band(band: u64) -> bool {
+    band == member_rank(.Contract) || band == member_rank(.Check) || band == member_rank(.Access)
+}
+
+/// Strict total order on ready claims within a band so deeper dependencies,
+/// higher-fan-in providers, and woken claims settle before shallow callers.
+priv fn band_claim_order(a: u64, b: u64, todo: [PendingClaim]) -> std.Ordering {
+    let da = todo[a].depth
+    let db = todo[b].depth
+    if da > db { return std.Ordering.Less }
+    if da < db { return std.Ordering.Greater }
+    let ra = todo[a].readers.len()
+    let rb = todo[b].readers.len()
+    if ra > rb { return std.Ordering.Less }
+    if ra < rb { return std.Ordering.Greater }
+    let sa = todo[a].started
+    let sb = todo[b].started
+    if sa && !sb { return std.Ordering.Less }
+    if !sa && sb { return std.Ordering.Greater }
+    if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal }
+}
+
+/// Order ready claims in `band[at..]` bottom-up (`band_claim_order`).
+/// Skips allocation and sorting when the remaining slice is already ordered.
+priv fn sort_ready_band(mut band: Vec<u64>, at: u64, todo: [PendingClaim]) -> u64 {
+    let len = band.len()
+    if len <= at + 1 { return at }
+    let ordered = true
+    let k = at
+    while k + 1 < len {
+        if band_claim_order(band[k], band[k + 1], todo) is .Greater {
+            ordered = false
+            break
+        }
+        k += 1
+    }
+    if ordered { return at }
+    let items = if at == 0 {
+        std.mem.take(mut band)
+    } else {
+        band.view_of()[at..len].to_vec()
+    }
+    items.sort_unstable_by(|a: u64, b: u64| -> std.Ordering {
+        band_claim_order(a, b, todo)
+    })
+    band = move items
+    0
+}

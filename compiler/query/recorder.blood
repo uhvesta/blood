@@ -1211,7 +1211,7 @@ priv fn derive_program(
 
 impl FrontReads for WaveRecorder {
     fn follow_calls(mut r: Self, budget: u64) {
-        if r.product.phase is .Link { r.follow_budget = budget }
+        if r.product.phase is .Link | .Bake { r.follow_budget = budget }
     }
 
     fn joint(mut r: Self) -> bool {

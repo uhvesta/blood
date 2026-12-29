@@ -220,6 +220,11 @@ priv const CLOSE_PREDECODE_PAR_MIN: u64 = 64
 /// Units per claim: enough that the pool's shared counter stays cold, few enough that one huge
 /// body does not leave the other workers idle at the end.
 priv const CLOSE_PREDECODE_CHUNK: u64 = 64
+/// Batch size for incremental decode+drain when `wave.drain_instances_on_close` is set.
+/// Large enough for full thread-pool parallelism (`32 * CLOSE_PREDECODE_CHUNK`), small enough
+/// that packed `.Instance` entries in `wave.computed` are freed continuously as `PredecodedUnit`
+/// slots are allocated instead of holding both full sets live at peak.
+priv const CLOSE_DRAIN_BATCH: u64 = 2048
 
 /// The settled rows a close pass is about to lend its recorder, lent read-only to decode workers.
 priv struct CloseDecodeRows {
@@ -321,6 +326,39 @@ priv fn predecode_close_units(mut wave: Wave, keys: [DevKey]) -> ClosePredecoded
         return index_close_slots(keys, move serial)
     }
     let slots = predecode_close_parallel(mut wave, keys.len(), .Resident { keys })?
+    index_close_slots(keys, move slots)
+}
+
+/// Decode deduplicated `keys` in bounded batches of `batch_size` (parallel within each batch),
+/// removing each successfully decoded `.Instance` entry from `wave.computed` immediately after
+/// its batch finishes so packed `.CheckedUnit` bytes are freed incrementally instead of staying
+/// live alongside the entire unpacked `ClosePredecoded.slots` array.
+priv fn predecode_close_units_draining(mut wave: Wave, keys: [DevKey], batch_size: u64) -> ClosePredecoded fails { QueryFault } {
+    let n = keys.len()
+    let step = if batch_size == 0 { CLOSE_DRAIN_BATCH } else { batch_size }
+    let slots: Vec<Option<PredecodedUnit>> = Vec.with_capacity(n)
+    let start: u64 = 0
+    while start < n {
+        let end = if start + step < n { start + step } else { n }
+        let slice = keys[start..end]
+        let batch_slots: Vec<Option<PredecodedUnit>> = if slice.len() < CLOSE_PREDECODE_PAR_MIN {
+            let serial: Vec<Option<PredecodedUnit>> = Vec.with_capacity(slice.len())
+            for key in slice { serial.push(predecode_close_unit(wave.computed, key)) }
+            move serial
+        } else {
+            predecode_close_parallel(mut wave, slice.len(), .Resident { keys: slice })?
+        }
+        for j in 0u64..batch_slots.len() {
+            if batch_slots[j] is .Some(_) {
+                let _ = wave.computed.remove(slice[j].instance())
+            }
+        }
+        for slot in move batch_slots {
+            slots.push(move slot)
+        }
+        start = end
+    }
+    if release_should_trim(std.perf.rss_bytes()) { let _ = std.rt.trim_heap() }
     index_close_slots(keys, move slots)
 }
 
@@ -506,14 +544,10 @@ priv fn prepare_close_predecoded(mut cache: Cache, mut wave: Wave, units: [DevRo
         }
     }
     if lazy_jobs.len() == 0 && raw_batch.len() == 0 && resident_indices.len() == n {
-        let pre = predecode_close_units(mut wave, resident_keys.view_of())?
-        if wave.drain_instances_on_close {
-            for k_idx in 0u64..resident_keys.len() {
-                if k_idx < pre.slots.len() && pre.slots[k_idx] is .Some(_) {
-                    let _ = wave.computed.remove(resident_keys[k_idx].instance())
-                }
-            }
-            if release_should_trim(std.perf.rss_bytes()) { let _ = std.rt.trim_heap() }
+        let pre = if wave.drain_instances_on_close {
+            predecode_close_units_draining(mut wave, resident_keys.view_of(), CLOSE_DRAIN_BATCH)?
+        } else {
+            predecode_close_units(mut wave, resident_keys.view_of())?
         }
         pre.track_reads = track_reads
         return (move pre, move reads)
@@ -521,21 +555,18 @@ priv fn prepare_close_predecoded(mut cache: Cache, mut wave: Wave, units: [DevRo
     slots = [.None for _ in 0..n]
     index = Map.with_capacity<DevKey, u32>(n)
     if resident_keys.len() != 0 {
-        let res_pre = predecode_close_units(mut wave, resident_keys.view_of())?
+        let res_pre = if wave.drain_instances_on_close {
+            predecode_close_units_draining(mut wave, resident_keys.view_of(), CLOSE_DRAIN_BATCH)?
+        } else {
+            predecode_close_units(mut wave, resident_keys.view_of())?
+        }
         let ri: u64 = 0
         for slot in move res_pre.slots {
             let target = resident_indices[ri]
-            let key = resident_keys[ri]
             ri += 1
             let hit = match move slot { .Some(v) => v, .None => continue }
-            if wave.drain_instances_on_close {
-                let _ = wave.computed.remove(key.instance())
-            }
             index.insert(units[target].key, target.to_u32())
             slots[target] = .Some(move hit)
-        }
-        if wave.drain_instances_on_close && release_should_trim(std.perf.rss_bytes()) {
-            let _ = std.rt.trim_heap()
         }
     }
     if raw_batch.len() >= CLOSE_DECODE_BATCH {

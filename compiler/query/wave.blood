@@ -4099,7 +4099,7 @@ fn ReadyFrontier.wake(mut f: ReadyFrontier, wave: Wave) fails { QueryFault } {
             if f.todo[i].kind is .Dropped { fail QueryFault.Invalid }
             let p = f.index.keys_view()[i]
             if dep_refused && !wave.selection { f.refusal.add_dep(p, dep) }
-            if f.todo[i].kind is .Demanded && p.phase is .Link && dep.phase is .Instance && wave.issues.len() == 0 &&
+            if f.todo[i].kind is .Demanded && p.phase is .Link | .Bake && dep.phase is .Instance && wave.issues.len() == 0 &&
                 f.following.contains(CallEdge { link: i, callee: n }) {
                 f.children(wave, i, dep)
             }
@@ -4617,9 +4617,8 @@ priv fn sort_access_band(mut band: Vec<u64>, at: u64, todo: [PendingClaim]) -> u
 /// Settle clean proofs before any workers run. Once a claim is dispatched
 /// it owns exactly one slot, even if a later ticket needs its result.
 priv fn frontier_tasks<S: blood_core.Stage<WaveRecorder>>(mut f: ReadyFrontier, mut cache: Cache, mut owner: blood.store_v2.Session, mut wave: Wave, stage: S, band: u64, tile: u64, mut tasks: Vec<Claim>) -> bool needs { std.sys.Fs } fails { QueryFault } {
-    if band == member_rank(.Access) && f.bands[band].len() != f.access_sorted_len {
-        f.at[band] = sort_access_band(mut f.bands[band], f.at[band], f.todo.view_of())
-        f.access_sorted_len = f.bands[band].len()
+    if should_order_band(band) {
+        f.at[band] = sort_ready_band(mut f.bands[band], f.at[band], f.todo.view_of())
     }
     let stopped_on_ring = false
     while f.at[band] < f.bands[band].len() && tasks.len() < tile {
