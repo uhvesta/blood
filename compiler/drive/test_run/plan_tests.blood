@@ -7855,7 +7855,7 @@ test "K2 test checkout admits with LazySource and restores untouched pages via Q
 
 test "k2_test_direct_host_cache_policy" {
     provide { std.os.Libc, std.sys.SystemFs } {
-        let dir = std.os.temp_dir(std.os.temp_root(), "k2-direct-hc")?
+        let dir = std.os.temp_dir(sse_tmp(), "k2-direct-hc")?
         defer { std.os.remove_all(dir) ?? () }
         let hc_dir = "$dir/objs"
         blood.drive_core.ensure_cache_dir(hc_dir)?
