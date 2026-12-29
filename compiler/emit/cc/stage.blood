@@ -784,6 +784,7 @@ priv fn emit_compile_objects_run(
             emit_unlink_all(tmps)
             emit_finish_stage(stage_dir, keep_stage)
             let raw_err = errs[k].clone()
+            let cc_target = cc_target_resolved(if cfg.cc.target != "" { cfg.cc.target } else { plan.target })
             let decorated = match blood.drive_core.diagnose_cc_failure(eff_cc, cc_target, raw_err, false) {
                 Option.Some { value: hint } => "${std.text.trim_end(raw_err)}\n$hint"
                 Option.None => raw_err
