@@ -986,7 +986,9 @@ test "libllvm_compile_and_write_units_tiered writes identical objects and report
             CcJob { unit: 0u64, ll: "", obj: "$dir/o_bad_0.o", obj_name: "o_bad_0.o", cached: .None, label: "ok_0", size: bad_units[0].ir.len, level: 0i32 },
             CcJob { unit: 1u64, ll: "", obj: "$dir/o_bad_1.o", obj_name: "o_bad_1.o", cached: .None, label: "bad_1", size: bad_units[1].ir.len, level: 0i32 },
         ]
-        let bad_out = libllvm_compile_and_write_units_tiered(l, bad_units.view_of(), bad_jobs.view_of(), [0u64, 1u64].view_of(), [0i32, 0i32].view_of(), host, .LocalOnly)?
+        let bad_indices: Vec<u64> = [0u64, 1u64]
+        let bad_levels: Vec<i32> = [0i32, 0i32]
+        let bad_out = libllvm_compile_and_write_units_tiered(l, bad_units.view_of(), bad_jobs.view_of(), bad_indices.view_of(), bad_levels.view_of(), host, .LocalOnly)?
         assert bad_out.len() == 2u64
         assert bad_out[0] is LibllvmTileOut.Written { .. }
         assert bad_out[1] is LibllvmTileOut.CompileErr { .. }
