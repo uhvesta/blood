@@ -588,27 +588,36 @@ priv fn sg_solve_order(members: Vec<SccMemberInput>, cfgs: Vec<blood.cfg.Cfg>) -
     order
 }
 
-/// For each member, the members whose solve reads its summary: itself, a caller through a slot
-/// (`slot_to_member`) or a `Callee.Member` call (`member_to_scc`, or the position when that is
-/// empty) in its own ops, a closure's body or a retained `capture_facts` (`sg_member_uses`). A
-/// body too deep to walk reads them all.
-priv fn sg_member_readers(members: Vec<SccMemberInput>, cfgs: Vec<blood.cfg.Cfg>) -> Vec<Vec<u64>> {
-    let n = members.len()
-    let out: Vec<Vec<u64>> = [Vec.new<u64>() for _m: SccMemberInput in members]
+/// For each member, the exact members whose solve reads its summary, derived directly from
+/// `preps`: only called slots (`slot_uses`), `uses_self`, and `member_uses` (failing closed to
+/// all members when `member_uses` is `All`). Avoids re-walking CFGs and avoids marking a
+/// non-self-reading member dirty whenever its own summary moves.
+priv fn sg_member_readers_from_preps(preps: [SgMemberPrep], n: u64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = [Vec.new<u64>() for _ in 0..n]
     for i: u64 in 0..n {
+        let prep = preps[i]
         let reads = Vec.filled(n, false)
-        reads[i] = true
-        for s in members[i].slot_to_member { if s is Option.Some { value: m } && m.to_u64() < n { reads[m.to_u64()] = true } }
-        let all = match sg_member_uses(cfgs[i], sg_member_span(members[i], n)) {
-            Option.Some { value: used } => {
-                for index: u64 in 0..used.len() {
-                    if !used[index] { continue }
-                    let at = member_scc_slot(members[i], index)
-                    if at is Option.Some { value: m } && m.to_u64() < n { reads[m.to_u64()] = true }
+        if prep.uses_self { reads[i] = true }
+        match prep.slot_uses {
+            SgSlotUses.Empty => ()
+            SgSlotUses.Indices { items, .. } => {
+                for k in items {
+                    if prep.slot_member[k] is Option.Some { value: m } && m < n { reads[m] = true }
                 }
+            }
+            SgSlotUses.All => {
+                for s in prep.slot_member {
+                    if s is Option.Some { value: m } && m < n { reads[m] = true }
+                }
+            }
+        }
+        let all = match prep.member_uses {
+            SgMemberUses.Empty => false
+            SgMemberUses.Indices { items, .. } => {
+                for (_, m) in items { if m < n { reads[m] = true } }
                 false
             }
-            Option.None => true
+            SgMemberUses.All => true
         }
         for m: u64 in 0..n { if all || reads[m] { out[m].push(i) } }
     }
@@ -879,6 +888,7 @@ priv fn commit_joined(
     readers_i: [u64],
     mut cur: Vec<blood.FactsSig>,
     mut seed_gen: Vec<u64>,
+    mut seed_gen_changed: bool,
     mut dirty: Vec<bool>,
     mut held: Vec<Option<SgSolved>>,
     mut join_needed: Vec<bool>,
@@ -887,7 +897,10 @@ priv fn commit_joined(
     mut trash: Vec<Option<SgSolved>>,
 ) -> bool {
     if !joined.hash.eq(cur[i].hash) {
-        if !sg_sig_seed_same(cur[i], joined) { seed_gen[i] = seed_gen[i] + 1u64 }
+        if !sg_sig_seed_same(cur[i], joined) {
+            seed_gen[i] = seed_gen[i] + 1u64
+            seed_gen_changed = true
+        }
         cur[i] = joined
         join_needed[i] = true
         for r in readers_i {
@@ -909,7 +922,7 @@ priv fn commit_joined(
 /// Join member `i`'s last summary into `cur[i]`, marking readers dirty on a move. Returns true
 /// when `cur[i]` moved. Runs only from the serial Gauss-Seidel sweep right after `dirty[i]` is
 /// cleared, so `dirty[i]` is always `false` on entry.
-priv fn sg_join_member(i: u64, was_dirty: bool, phase: u64, phase_widen: bool, force_widen: bool, member: SccMemberInput, cfg: blood.cfg.Cfg, readers_i: [u64], last_i: Option<blood.FactsSig>, mut cur: Vec<blood.FactsSig>, mut seed_gen: Vec<u64>, mut dirty: Vec<bool>, mut held: Vec<Option<SgSolved>>, mut wstate: Vec<Option<SgWidenState>>, mut join_memos: Vec<Option<TypeMemo>>, mut join_needed: Vec<bool>, mut last_join_phase: Vec<u64>, mut last_join_widen: Vec<bool>, mut trash: Vec<Option<SgSolved>>) -> bool fails { SccGap, blood.Unsupported } {
+priv fn sg_join_member(i: u64, was_dirty: bool, phase: u64, phase_widen: bool, force_widen: bool, member: SccMemberInput, cfg: blood.cfg.Cfg, readers_i: [u64], last_i: Option<blood.FactsSig>, mut cur: Vec<blood.FactsSig>, mut seed_gen: Vec<u64>, mut seed_gen_changed: bool, mut dirty: Vec<bool>, mut held: Vec<Option<SgSolved>>, mut wstate: Vec<Option<SgWidenState>>, mut join_memos: Vec<Option<TypeMemo>>, mut join_needed: Vec<bool>, mut last_join_phase: Vec<u64>, mut last_join_widen: Vec<bool>, mut trash: Vec<Option<SgSolved>>) -> bool fails { SccGap, blood.Unsupported } {
     let Option.Some { value: sig } = last_i else { fail sg_malformed(0) }
     if !was_dirty && !join_needed[i] && last_join_phase[i] == phase && !force_widen && !phase_widen { return false }
     let widen = force_widen || (phase_widen && sg_sig_max_depth(sig) > sg_sig_max_depth(cur[i]))
@@ -924,7 +937,7 @@ priv fn sg_join_member(i: u64, was_dirty: bool, phase: u64, phase_widen: bool, f
     wstate[i] = Option.Some { value: ws }
     let _ = std.mem.replace<Option<TypeMemo>>(mut join_memos[i], move jm)
     if overflow { fail SccGap { member: i, gap: sg_gap(0, blood.Feature.Budget) } }
-    commit_joined(i, move joined, active_after, prev_active, widen, phase, readers_i, mut cur, mut seed_gen, mut dirty, mut held, mut join_needed, mut last_join_phase, mut last_join_widen, mut trash)
+    commit_joined(i, move joined, active_after, prev_active, widen, phase, readers_i, mut cur, mut seed_gen, mut seed_gen_changed, mut dirty, mut held, mut join_needed, mut last_join_phase, mut last_join_widen, mut trash)
 }
 
 /// Serial Gauss-Seidel sweep: when `forward`, visits `order[blo..bhi]` forward; when
@@ -949,6 +962,7 @@ priv fn sweep_serial_range(
     mut known: Vec<Vec<TypeOwn>>,
     mut bases: Vec<Option<SgMemberBase>>,
     mut seed_gen: Vec<u64>,
+    mut seed_gen_changed: bool,
     mut held: Vec<Option<SgSolved>>,
     mut last: Vec<Option<blood.FactsSig>>,
     mut wstate: Vec<Option<SgWidenState>>,
@@ -970,7 +984,7 @@ priv fn sweep_serial_range(
             let out = try { sg_solve_prepared_out(members[i], cfgs[i], bases[i], seed_gen.view_of(), cur, i, known[i], preps[i], known[i].len() == 0, keep_held)? } catch { blood.Unsupported { feature, site, rule } => fail SccGap { member: i, gap: blood.Unsupported { feature, site, rule } } }
             commit_solved(i, move out, members[i].host_reach_masked, mut known, mut bases, mut last, mut held, mut dirty, mut trash, mut base_trash)
         }
-        if sg_join_member(i, was_dirty, phase, phase_widen, force_widen, members[i], cfgs[i], readers[i], last[i], mut cur, mut seed_gen, mut dirty, mut held, mut wstate, mut join_memos, mut join_needed, mut last_join_phase, mut last_join_widen, mut trash)? { changed = true }
+        if sg_join_member(i, was_dirty, phase, phase_widen, force_widen, members[i], cfgs[i], readers[i], last[i], mut cur, mut seed_gen, mut seed_gen_changed, mut dirty, mut held, mut wstate, mut join_memos, mut join_needed, mut last_join_phase, mut last_join_widen, mut trash)? { changed = true }
         if trash.len() >= SCC_BLOCK_SIZE || (width <= 1 && trash.len() > 0) {
             sg_drop_solved(mut trash, width)
         }
@@ -1040,7 +1054,7 @@ priv fn solve_scc_sigs_with_options(members: Vec<SccMemberInput>, width: u64, fa
         // a member some summary it reads moved since its last solve re-solves: one whose inputs are
         // unchanged solves to the same summary (`last`), so its join is all that is left. A round
         // with no move leaves every member's last solve under the assumption it is published at.
-        let readers = sg_member_readers(members, cfgs)
+        let readers = sg_member_readers_from_preps(preps.view_of(), n)
         let order = sg_solve_order(members, cfgs)
         let last: Vec<Option<blood.FactsSig>> = Vec.filled(n, Option<blood.FactsSig>.None)
         let wstate: Vec<Option<SgWidenState>> = [Option.Some { value: sg_widen_state(g) } for g in cfgs]
@@ -1074,8 +1088,9 @@ priv fn solve_scc_sigs_with_options(members: Vec<SccMemberInput>, width: u64, fa
                 let forward = (rounds & 1) == 1
                 let trash: Vec<Option<SgSolved>> = []
                 let base_trash: Vec<Option<SgMemberBase>> = []
+                let seed_gen_changed = false
                 if !use_block {
-                    if sweep_serial_range(0, n, n, forward, order, members, cfgs, preps.view_of(), readers, phase, phase_widen, force_widen, mut cur, mut dirty, mut known, mut bases, mut seed_gen, mut held, mut last, mut wstate, mut join_memos, mut join_needed, mut last_join_phase, mut last_join_widen, width, keep_held, mut trash, mut base_trash)? { changed = true }
+                    if sweep_serial_range(0, n, n, forward, order, members, cfgs, preps.view_of(), readers, phase, phase_widen, force_widen, mut cur, mut dirty, mut known, mut bases, mut seed_gen, mut seed_gen_changed, mut held, mut last, mut wstate, mut join_memos, mut join_needed, mut last_join_phase, mut last_join_widen, width, keep_held, mut trash, mut base_trash)? { changed = true }
                 } else {
                     assert !phase_widen && !force_widen
                     let blo: u64 = 0
@@ -1092,7 +1107,7 @@ priv fn solve_scc_sigs_with_options(members: Vec<SccMemberInput>, width: u64, fa
                         let d = dirty_block.len()
                         if d >= 1 && d < SCC_PAR_MIN {
                             // Sparse block (1..3 dirty): Gauss-Seidel avoids pool overhead and propagates immediately.
-                            if sweep_serial_range(blo, bhi, n, forward, order, members, cfgs, preps.view_of(), readers, phase, phase_widen, force_widen, mut cur, mut dirty, mut known, mut bases, mut seed_gen, mut held, mut last, mut wstate, mut join_memos, mut join_needed, mut last_join_phase, mut last_join_widen, width, keep_held, mut trash, mut base_trash)? { changed = true }
+                            if sweep_serial_range(blo, bhi, n, forward, order, members, cfgs, preps.view_of(), readers, phase, phase_widen, force_widen, mut cur, mut dirty, mut known, mut bases, mut seed_gen, mut seed_gen_changed, mut held, mut last, mut wstate, mut join_memos, mut join_needed, mut last_join_phase, mut last_join_widen, width, keep_held, mut trash, mut base_trash)? { changed = true }
                             if trash.len() >= SCC_PAR_MIN { sg_drop_solved(mut trash, width) }
                             if base_trash.len() >= SCC_PAR_MIN { sg_drop_opts<SgMemberBase>(mut base_trash, width) }
                             blo = bhi
@@ -1202,16 +1217,21 @@ priv fn solve_scc_sigs_with_options(members: Vec<SccMemberInput>, width: u64, fa
                                 join_memos[i] = jm_back
                                 if ws_overflow { fail SccGap { member: i, gap: sg_gap(0, blood.Feature.Budget) } }
                                 let joined = std.mem.replace<Option<blood.FactsSig>>(mut jslots[j].out, Option.None) ?? fail sg_malformed(0)
-                                if commit_joined(i, move joined, ws_active, jslots[j].prev_active, false, phase, readers[i], mut cur, mut seed_gen, mut dirty, mut held, mut join_needed, mut last_join_phase, mut last_join_widen, mut trash) { changed = true }
+                                if commit_joined(i, move joined, ws_active, jslots[j].prev_active, false, phase, readers[i], mut cur, mut seed_gen, mut seed_gen_changed, mut dirty, mut held, mut join_needed, mut last_join_phase, mut last_join_widen, mut trash) { changed = true }
                             }
                         }
-                        sg_retire_stale_bases(preps.view_of(), seed_gen.view_of(), mut bases, mut base_trash)
+                        if seed_gen_changed {
+                            sg_retire_stale_bases(preps.view_of(), seed_gen.view_of(), mut bases, mut base_trash)
+                            seed_gen_changed = false
+                        }
                         if trash.len() >= SCC_PAR_MIN { sg_drop_solved(mut trash, width) }
                         if base_trash.len() >= SCC_PAR_MIN { sg_drop_opts<SgMemberBase>(mut base_trash, width) }
                         blo = bhi
                     }
                 }
-                sg_retire_stale_bases(preps.view_of(), seed_gen.view_of(), mut bases, mut base_trash)
+                if seed_gen_changed {
+                    sg_retire_stale_bases(preps.view_of(), seed_gen.view_of(), mut bases, mut base_trash)
+                }
                 if trash.len() > 0 { sg_drop_solved(mut trash, width) }
                 if base_trash.len() > 0 { sg_drop_opts<SgMemberBase>(mut base_trash, width) }
             }

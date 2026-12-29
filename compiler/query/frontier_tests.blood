@@ -4752,3 +4752,35 @@ test "accept_span_finish excludes nested replay, reader, and producer time and s
         }
     } }
 }
+
+test "band 2 rounds pair large Access rings and dag_pair prioritizes larger rings first" {
+    let wave = Wave { domains: cutoff_request().domains, parameters: Map.new(), reconcile: true }
+    let f = ReadyFrontier { bands: [[] for _ in 0..14], at: Vec.filled(14, 0u64) }
+    let big_n = FRONTIER_PAIR_MAX_RING + 2
+    for k in 0..big_n + 2 {
+        let i = f.enqueue(ring_member(k + 1), 1)
+        f.todo[i].started = true
+    }
+    // Small 2-member ring first in Tarjan order, followed by a large ring past FRONTIER_PAIR_MAX_RING.
+    pair_wait(mut f, 0, 1)
+    pair_wait(mut f, 1, 0)
+    for k in 0..big_n {
+        let next = if k + 1 == big_n { 2u64 } else { k + 3 }
+        pair_wait(mut f, k + 2, next)
+    }
+    f.loops = 1
+    // Wide band-2 (.Access) round pairs both rings, including the large one past FRONTIER_PAIR_MAX_RING.
+    let wide_access: Vec<Claim> = [Claim { product: member_product(blood_core.DefId { hi: 9, lo: k + 1 }, .Access), gap: .None } for k in 0..FRONTIER_PAIR_MAX]
+    let paired = frontier_pair(mut f, wave, wide_access.view_of())?
+    assert paired.len() == 2
+    let has_big = for g in paired.view_of() { if g.members.len() == big_n { break true } } else { false }
+    assert has_big
+    // dag_pair with free == 1 dispatches the largest Access ring first.
+    f.scanned = 0
+    let fence = blood_core.PublishFence { scope: 1, head: blood_core.SnapshotId { generation: 1, digest: blood_core.zero_digest() } }
+    let sched = DagSched { width: 4 }
+    let packets: Vec<DagPacket> = []
+    assert !dag_pair(mut f, mut sched, wave, 1, fence, mut packets)?
+    assert packets.len() == 1 && packets[0].groups.len() == 1
+    assert packets[0].groups[0].members.len() == big_n
+}

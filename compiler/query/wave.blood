@@ -6443,15 +6443,18 @@ priv const FRONTIER_PAIR_MAX_RING: u64 = 16
 /// not paired but released (`frontier_release`).
 priv fn frontier_pair(mut f: ReadyFrontier, wave: Wave, tasks: [Claim]) -> Vec<QueryGroup> fails { QueryFault } {
     let paired: Vec<QueryGroup> = []
-    if tasks.len() == 0 || tasks.len() >= FRONTIER_PAIR_MAX || f.loops == f.scanned { return paired }
-    if member_rank(tasks[0].product.phase) <= member_rank(.Contract) { return paired }
+    if tasks.len() == 0 || f.loops == f.scanned { return paired }
+    let lead = tasks[0].product.phase
+    if member_rank(lead) <= member_rank(.Contract) { return paired }
+    let band2 = frontier_band(lead) == 2
+    if !band2 && tasks.len() >= FRONTIER_PAIR_MAX { return paired }
     f.scanned = f.loops
     let ready = Set.new<blood_core.Product>()
     for t in tasks { let _ = ready.insert(t.product) }
     let sinks = frontier_ready_sinks(f, wave)?
     for group in move sinks {
         if frontier_release(mut f, wave, group)? { continue }
-        if group.members.len() > FRONTIER_PAIR_MAX_RING || f.unpaired.contains(group.members[0]) { continue }
+        if (!band2 && group.members.len() > FRONTIER_PAIR_MAX_RING) || f.unpaired.contains(group.members[0]) { continue }
         let fits = true
         for p in group.members.view_of() {
             if !(p.phase is .Access) || ready.contains(p) { fits = false; break }

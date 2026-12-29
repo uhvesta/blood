@@ -608,18 +608,32 @@ priv fn dag_turn<S: blood_core.Stage<WaveRecorder> + std.Copy>(
         sched.flush = false
         let fence = frontier_fence(owner, wave)
         let ready: u64 = 0
-        for band in 1..14 { ready += f.bands[band].len() - f.at[band] }
+        let pre_access = false
+        for band in 1..14 {
+            let n = f.bands[band].len() - f.at[band]
+            ready += n
+            if n != 0 && band < member_rank(.Access) { pre_access = true }
+        }
         let packets: Vec<DagPacket> = []
-        if ready != 0 {
-            let per: u64 = if ready <= free { 1 } else { std.num.min(DAG_PACKET_MAX, (ready + free - 1) / free) }
+        let released = false
+        // In band 2 (Access and downstream), dispatch ready Access sinks (largest first) into
+        // free slots ahead of ordinary claims whenever new Access-on-Access waits formed, so
+        // large SCC rings overlap with bulk work instead of tail-stalling.
+        if !pre_access && f.loops != f.scanned {
+            released = dag_pair(mut f, mut sched, wave, free, fence, mut packets)?
+            if released || packets.len() != 0 { sched.pair_tried = false }
+        }
+        let deal_free = free - packets.len()
+        if ready != 0 && deal_free != 0 {
+            let per: u64 = if ready <= deal_free { 1 } else { std.num.min(DAG_PACKET_MAX, (ready + deal_free - 1) / deal_free) }
             let claims: Vec<Claim> = []
             for band in 1..14 {
-                if claims.len() >= free * per { break }
+                if claims.len() >= deal_free * per { break }
                 if f.at[band] < f.bands[band].len() {
-                    let _ = frontier_tasks(mut f, mut cache, mut owner, mut wave, stage, band, free * per, mut claims)?
+                    let _ = frontier_tasks(mut f, mut cache, mut owner, mut wave, stage, band, deal_free * per, mut claims)?
                 }
             }
-            dag_deal(mut sched, wave, claims.view_of(), per, free, fence, mut packets)
+            dag_deal(mut sched, wave, claims.view_of(), per, deal_free, fence, mut packets)
         }
         // Defer full-frontier Tarjan sink pairing until no ordinary claims are ready and at most a
         // quarter of the pool is still busy (always scanning once `in_flight == 0` before any
@@ -627,7 +641,7 @@ priv fn dag_turn<S: blood_core.Stage<WaveRecorder> + std.Copy>(
         // count advanced since an empty scan.
         let done_count = sched.seq - sched.in_flight
         let pair_changed = !sched.pair_tried || f.loops != sched.pair_loops || done_count != sched.pair_done || wave.computed.len() != sched.pair_settled
-        let released = if ready == 0 && packets.len() == 0 && sched.in_flight <= sched.width / 4 && (sched.in_flight == 0 || pair_changed) {
+        if !released && ready == 0 && packets.len() == 0 && sched.in_flight <= sched.width / 4 && (sched.in_flight == 0 || pair_changed) {
             let r = dag_pair(mut f, mut sched, wave, free, fence, mut packets)?
             if !r && packets.len() == 0 {
                 sched.pair_tried = true
@@ -637,8 +651,8 @@ priv fn dag_turn<S: blood_core.Stage<WaveRecorder> + std.Copy>(
             } else {
                 sched.pair_tried = false
             }
-            r
-        } else { false }
+            released = r
+        }
         if packets.len() != 0 {
             dag_dispatch(mut owner, mut wave, mut sched, mut state, mut cache, mut packets)?
             return .Dispatch(move packets)
@@ -966,6 +980,13 @@ fn dag_pair(mut f: ReadyFrontier, mut sched: DagSched, wave: Wave, free: u64, fe
     if f.loops == f.scanned { return false }
     let loops = f.loops
     let sinks = frontier_ready_sinks(f, wave)?
+    if sinks.len() > 1 {
+        sinks.sort_by(|a: QueryGroup, b: QueryGroup| -> std.Ordering {
+            let la = a.members.len()
+            let lb = b.members.len()
+            if la > lb { std.Ordering.Less } else if la < lb { std.Ordering.Greater } else { std.Ordering.Equal }
+        })
+    }
     let released = false
     let skipped = false
     for group in move sinks {
