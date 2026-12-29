@@ -696,10 +696,11 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
     // When every work unit lowered cleanly with no inlined-leaf fixpoint to run,
     // no unit will be restored to `inp.fn_units`, so drop `work` before building
     // `by_name` and `plan.objects`.
+    let eff = provide { std.os.Libc } { blood.drive_core.efficient_mode() }
     let dropped_work_early = !any_inlined && lowered.len() == work.len()
     if dropped_work_early {
         work = []
-        if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
+        if eff { let _ = std.rt.trim_heap() }
     }
     let resolved_deps: Vec<Option<Vec<str>>> = if any_inlined {
         let is_macho = compiler.target_from_triple(ctx.target) is .Some(.Aarch64MacOs)
@@ -735,8 +736,8 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
         let memo = w.unit.content
         if !plan.direct.contains(memo) { inp.fn_units.insert(w.node, w.unit) }
     }
-    resolved_deps = Map.new()
-    if !dropped_work_early && blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
+    resolved_deps = []
+    if !dropped_work_early && eff { let _ = std.rt.trim_heap() }
     plan.objects.reserve(by_name.len())
     for name in compiler.sorted_text(by_name.keys_view()) {
         let obj = by_name.remove(name) ?? fail EmitFault.BodyGap { item: name.clone(), reason: "missing object" }
