@@ -3691,7 +3691,7 @@ priv fn stage_link_group<R: blood_core.Reads + FrontReads>(mut ctx: R, product: 
             g_split_rt.push(std.mem.replace<Vec<(u64, blood_core.DefId)>>(mut split_rt_extra[ti], []))
         }
         let g_use_props: Vec<bool> = if g_has_tape { [test_has_tape[ti] for ti in group_tests[g]] } else { [] }
-        let (g0_nr, g0_native_set) = if g == 0 {
+        let (g0_nr, g0_native_set): (Vec<blood.link.UnitId>, Set<blood.link.UnitId>) = if g == 0 {
             close_native_unit_ids(native_cb_ids, native_cb_all, g_summaries, g_units.view_of(), .WithClosure)?
         } else {
             ([], Set.new<blood.link.UnitId>())
