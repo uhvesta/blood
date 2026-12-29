@@ -44,19 +44,21 @@ priv fn mode_fails_site(g: blood.cfg.Cfg) -> blood.Site {
 priv fn mode_admit_fails(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains) -> Vec<LinearError> fails { blood.Unsupported } {
     let linear: Vec<LinearError> = []
     if g.header.fails.len() > 0 {
-    let types = g.types.clone()
-    for row in g.header.fails { types.nodes.push(blood.TyNode.Named { slot: row.clone(), args: [] }) }
-    let grants = type_grants(g.header.hash, types, env, g.evidence, g.header.linear_params)
-    // Only the appended rows: the body's own types are `domains.type_own` already.
-    let memo = type_memo_new()
-    let owns = type_own_tail(grants, types, env, mut memo, g.types.nodes.len())
-    for i in 0..owns.len() {
-        let own = owns[i]
-        if own.kind_refused is Option.Some || own.has_closure || own.linear || own.holds_ref {
-            let slot = if own.kind_refused is Option.None && !own.has_closure && own.linear { mode_fail_slot(g, i) } else { Option<blood.SlotPath>.None }
-            mode_admit_type(g, own, move slot, Option<blood.cfg.BlockId>.None, mut linear)?
+        let fail_nodes: Vec<blood.TyNode> = Vec.with_capacity(g.header.fails.len())
+        for row in g.header.fails { fail_nodes.push(blood.TyNode.Named { slot: row.clone(), args: [] }) }
+        let fail_types = blood.Types { nodes: fail_nodes }
+        let grants = type_grants(g.header.hash, g.types, env, g.evidence, g.header.linear_params)
+        // Only the declared failure rows: each is `TyNode.Named { slot, args: [] }`, so
+        // `type_own_tail` never indexes into `g.types`.
+        let memo = type_memo_new()
+        let owns = type_own_tail(grants, fail_types, env, mut memo, 0)
+        for i in 0..owns.len() {
+            let own = owns[i]
+            if own.kind_refused is Option.Some || own.has_closure || own.linear || own.holds_ref {
+                let slot = if own.kind_refused is Option.None && !own.has_closure && own.linear { mode_fail_slot(g, i) } else { Option<blood.SlotPath>.None }
+                mode_admit_type(g, own, move slot, Option<blood.cfg.BlockId>.None, mut linear)?
+            }
         }
-    }
     }
     for b in 0..g.blocks.rows.len() {
         let at: Option<blood.cfg.BlockId> = Option.Some(blood.Ordinal.of(b))

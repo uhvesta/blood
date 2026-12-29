@@ -6,7 +6,17 @@ namespace compiler
 /// edges alone (e.g. a pure `BirEnumDef.group` clique). Independent of `def` numbering and
 /// `group` iteration order; `k` rounds cover the SCC diameter `<= k - 1`.
 @overflow(wrap)
-priv fn compute_scc_colors(env: LayoutEnv, mut scc: SccEntry, mut walk: LayoutWalk, mut scratch: buf<u8>) -> bool {
+priv fn compute_scc_colors(
+    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
+    m_structs: Vec<BirStructDef>,
+    m_enums: Vec<BirEnumDef>,
+    idx: LayoutIndex,
+    use_mod: bool,
+    mut scc: SccEntry,
+    mut walk: LayoutWalk,
+    mut scratch: buf<u8>,
+) -> bool {
     let k = scc.members.len()
     let ctx = EncodeCtx { mode: TyMode.SccWl, cur_key: 0, wl_round: 0, dfs_id: Map.new() }
     for round in 0..k {
@@ -18,7 +28,7 @@ priv fn compute_scc_colors(env: LayoutEnv, mut scc: SccEntry, mut walk: LayoutWa
             clear_frame_tys(mut walk)
             scratch.truncate(0)
             scratch.push_str(if round == 0 { "W0:" } else { "WR:" })
-            if !encode_nominal_body(mut scratch, env, key, scc.edges_group[i], ctx, scc, mut walk) {
+            if !encode_nominal_body_in(mut scratch, env, types, m_structs, m_enums, idx, use_mod, key, scc.edges_group[i], ctx, scc, mut walk) {
                 scc.colors.clear()
                 clear_frame_tys(mut walk)
                 return false
@@ -32,7 +42,18 @@ priv fn compute_scc_colors(env: LayoutEnv, mut scc: SccEntry, mut walk: LayoutWa
 }
 
 @overflow(wrap)
-priv fn compute_scc_member_digest(env: LayoutEnv, sid: u64, root_key: u64, mut walk: LayoutWalk, mut scratch: buf<u8>) -> Option<blood.Hash> {
+priv fn compute_scc_member_digest(
+    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
+    m_structs: Vec<BirStructDef>,
+    m_enums: Vec<BirEnumDef>,
+    idx: LayoutIndex,
+    use_mod: bool,
+    sid: u64,
+    root_key: u64,
+    mut walk: LayoutWalk,
+    mut scratch: buf<u8>,
+) -> Option<blood.Hash> {
     let scc = std.mem.replace<SccEntry>(mut walk.sccs[sid], empty_scc())
     let k = scc.members.len()
     let dfs_order: Vec<u64> = Vec.with_capacity(k)
@@ -55,7 +76,7 @@ priv fn compute_scc_member_digest(env: LayoutEnv, sid: u64, root_key: u64, mut w
     }
     let m = dfs_order.len()
     if m < k && scc.colors.len() == 0 {
-        if !compute_scc_colors(env, mut scc, mut walk, mut scratch) {
+        if !compute_scc_colors(env, types, m_structs, m_enums, idx, use_mod, mut scc, mut walk, mut scratch) {
             walk.sccs[sid] = move scc
             return .None
         }
@@ -71,7 +92,7 @@ priv fn compute_scc_member_digest(env: LayoutEnv, sid: u64, root_key: u64, mut w
         let u = dfs_order[i]
         ctx.cur_key = u
         let .Some(ui) = scc.member_idx.get_cloned(u) else { break false }
-        if !encode_nominal_body(mut scratch, env, u, scc.edges_group[ui], ctx, scc, mut walk) { break false }
+        if !encode_nominal_body_in(mut scratch, env, types, m_structs, m_enums, idx, use_mod, u, scc.edges_group[ui], ctx, scc, mut walk) { break false }
     } else { true }
     let out: Option<blood.Hash> = if ok { .Some(layout_digest_bytes(scratch.view_of(), walk.identity)) } else { .None }
     clear_frame_tys(mut walk)
@@ -90,7 +111,17 @@ priv fn mark_scc_gapped(sid: u64, mut walk: LayoutWalk) {
 }
 
 @overflow(wrap)
-priv fn ensure_scc_digest(env: LayoutEnv, key: u64, mut walk: LayoutWalk, mut scratch: buf<u8>) -> blood.Hash {
+priv fn ensure_scc_digest(
+    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
+    m_structs: Vec<BirStructDef>,
+    m_enums: Vec<BirEnumDef>,
+    idx: LayoutIndex,
+    use_mod: bool,
+    key: u64,
+    mut walk: LayoutWalk,
+    mut scratch: buf<u8>,
+) -> blood.Hash {
     let need: Vec<u64> = [key]
     while need.len() > 0 {
         let cur = need[need.len() - 1]
@@ -128,7 +159,7 @@ priv fn ensure_scc_digest(env: LayoutEnv, key: u64, mut walk: LayoutWalk, mut sc
             mark_scc_gapped(scc_id, mut walk)
             continue
         }
-        if compute_scc_member_digest(env, scc_id, cur, mut walk, mut scratch) is .Some(h) {
+        if compute_scc_member_digest(env, types, m_structs, m_enums, idx, use_mod, scc_id, cur, mut walk, mut scratch) is .Some(h) {
             walk.acyclic.insert(cur, h)
         } else {
             mark_scc_gapped(scc_id, mut walk)
@@ -199,10 +230,20 @@ priv fn first_unsettled_edge(ed: NominalEdges, walk: LayoutWalk) -> u64 {
 }
 
 @overflow(wrap)
-priv fn ensure_deps_acyclic(env: LayoutEnv, edges: Vec<u64>, mut walk: LayoutWalk, mut scratch: buf<u8>) -> bool {
+priv fn ensure_deps_acyclic(
+    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
+    m_structs: Vec<BirStructDef>,
+    m_enums: Vec<BirEnumDef>,
+    idx: LayoutIndex,
+    use_mod: bool,
+    edges: Vec<u64>,
+    mut walk: LayoutWalk,
+    mut scratch: buf<u8>,
+) -> bool {
     for w in edges {
         if !walk.acyclic.contains(w) {
-            let _ = ensure_scc_digest(env, w, mut walk, mut scratch)
+            let _ = ensure_scc_digest(env, types, m_structs, m_enums, idx, use_mod, w, mut walk, mut scratch)
             if !walk.acyclic.contains(w) { return false }
         }
     }
@@ -210,13 +251,24 @@ priv fn ensure_deps_acyclic(env: LayoutEnv, edges: Vec<u64>, mut walk: LayoutWal
 }
 
 @overflow(wrap)
-priv fn tarjan_finish_singleton(env: LayoutEnv, root: u64, ed: NominalEdges, mut walk: LayoutWalk, mut scratch: buf<u8>) {
-    if !ensure_deps_acyclic(env, ed.ordered, mut walk, mut scratch) || !ensure_deps_acyclic(env, ed.group, mut walk, mut scratch) {
+priv fn tarjan_finish_singleton(
+    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
+    m_structs: Vec<BirStructDef>,
+    m_enums: Vec<BirEnumDef>,
+    idx: LayoutIndex,
+    use_mod: bool,
+    root: u64,
+    ed: NominalEdges,
+    mut walk: LayoutWalk,
+    mut scratch: buf<u8>,
+) {
+    if !ensure_deps_acyclic(env, types, m_structs, m_enums, idx, use_mod, ed.ordered, mut walk, mut scratch) || !ensure_deps_acyclic(env, types, m_structs, m_enums, idx, use_mod, ed.group, mut walk, mut scratch) {
         let _ = walk.gapped.insert(root)
         return
     }
     scratch.truncate(0)
-    if encode_nominal_body(mut scratch, env, root, ed.group, empty_encode_ctx(), empty_scc(), mut walk) {
+    if encode_nominal_body_in(mut scratch, env, types, m_structs, m_enums, idx, use_mod, root, ed.group, empty_encode_ctx(), empty_scc(), mut walk) {
         walk.acyclic.insert(root, layout_digest_bytes(scratch.view_of(), walk.identity))
     } else {
         let _ = walk.gapped.insert(root)
@@ -231,7 +283,18 @@ priv fn append_scc_ext(edges: Vec<u64>, member_idx: Map<u64, u64>, walk: LayoutW
 }
 
 @overflow(wrap)
-priv fn tarjan_finish_scc(env: LayoutEnv, root_id: u32, mut ts: TarjanState, mut walk: LayoutWalk, mut scratch: buf<u8>) {
+priv fn tarjan_finish_scc(
+    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
+    m_structs: Vec<BirStructDef>,
+    m_enums: Vec<BirEnumDef>,
+    idx: LayoutIndex,
+    use_mod: bool,
+    root_id: u32,
+    mut ts: TarjanState,
+    mut walk: LayoutWalk,
+    mut scratch: buf<u8>,
+) {
     let n = ts.stack.len()
     if n == 0 { return }
     let top_idx = n - 1
@@ -249,7 +312,7 @@ priv fn tarjan_finish_scc(env: LayoutEnv, root_id: u32, mut ts: TarjanState, mut
             ts.stack.truncate(top_idx)
             ts.on_stack[rid] = false
             let ed = std.mem.replace<NominalEdges>(mut ts.edges[rid], empty_edges())
-            tarjan_finish_singleton(env, root, ed, mut walk, mut scratch)
+            tarjan_finish_singleton(env, types, m_structs, m_enums, idx, use_mod, root, ed, mut walk, mut scratch)
             return
         }
     }
@@ -298,15 +361,25 @@ priv fn tarjan_finish_scc(env: LayoutEnv, root_id: u32, mut ts: TarjanState, mut
     walk.sccs.push(SccEntry { members, member_idx, edges_ordered, edges_group, ext_ready: ext.len() == 0, ext, colors: [] })
 }
 
-/// Caller (`nominal_digest`) guarantees `!is_settled(walk, root_key)`.
+/// Caller (`nominal_digest_in`) guarantees `!is_settled(walk, root_key)`.
 @overflow(wrap)
-priv fn tarjan_resolve(env: LayoutEnv, root_key: u64, mut walk: LayoutWalk, mut scratch: buf<u8>) {
-    let root_ed = collect_nominal_edges(env, root_key, mut walk)
+priv fn tarjan_resolve(
+    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
+    m_structs: Vec<BirStructDef>,
+    m_enums: Vec<BirEnumDef>,
+    idx: LayoutIndex,
+    use_mod: bool,
+    root_key: u64,
+    mut walk: LayoutWalk,
+    mut scratch: buf<u8>,
+) {
+    let root_ed = collect_nominal_edges_in(env, types, m_structs, m_enums, idx, use_mod, root_key, mut walk)
     let root_total = root_ed.ordered.len() + root_ed.group.len()
     let start_ei = first_unsettled_edge(root_ed, walk)
     if start_ei == root_total {
         if edges_have_gap(root_ed, walk.gapped) { let _ = walk.gapped.insert(root_key) }
-        else { tarjan_finish_singleton(env, root_key, root_ed, mut walk, mut scratch) }
+        else { tarjan_finish_singleton(env, types, m_structs, m_enums, idx, use_mod, root_key, root_ed, mut walk, mut scratch) }
         return
     }
     let ts = std.mem.replace<TarjanState>(mut walk.tarjan, empty_tarjan())
@@ -326,7 +399,7 @@ priv fn tarjan_resolve(env: LayoutEnv, root_key: u64, mut walk: LayoutWalk, mut 
             let before = ts.keys.len()
             let slot = ts.id_of.ensure(w, before.to_u32())
             if slot == before {
-                let wed = collect_nominal_edges(env, w, mut walk)
+                let wed = collect_nominal_edges_in(env, types, m_structs, m_enums, idx, use_mod, w, mut walk)
                 tarjan_push(w, before.to_u32(), move wed, 0, mut ts)
             } else {
                 let wid = ts.id_of.values_view()[slot]
@@ -335,7 +408,7 @@ priv fn tarjan_resolve(env: LayoutEnv, root_key: u64, mut walk: LayoutWalk, mut 
         } else {
             ts.frames.truncate(top)
             let lv = ts.low[vid]
-            if lv == v { tarjan_finish_scc(env, v, mut ts, mut walk, mut scratch) }
+            if lv == v { tarjan_finish_scc(env, types, m_structs, m_enums, idx, use_mod, v, mut ts, mut walk, mut scratch) }
             if top > 0 {
                 let pid = ts.frames[top - 1].id.to_u64()
                 if lv < ts.low[pid] { ts.low[pid] = lv }
@@ -355,12 +428,27 @@ priv fn try_cached_digest(key: u64, mut walk: LayoutWalk) -> Option<blood.Hash> 
     walk.acyclic.get_view(key).cloned()
 }
 
-priv fn nominal_digest(env: LayoutEnv, kind: NominalKind, def: u32, mut walk: LayoutWalk, mut scratch: buf<u8>) -> blood.Hash {
+priv fn nominal_digest_in(
+    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
+    m_structs: Vec<BirStructDef>,
+    m_enums: Vec<BirEnumDef>,
+    idx: LayoutIndex,
+    use_mod: bool,
+    kind: NominalKind,
+    def: u32,
+    mut walk: LayoutWalk,
+    mut scratch: buf<u8>,
+) -> blood.Hash {
     let key = nominal_key(kind, def)
     if try_cached_digest(key, mut walk) is .Some(d) { return d }
-    if !walk.scc_of.contains(key) { tarjan_resolve(env, key, mut walk, mut scratch) }
+    if !walk.scc_of.contains(key) { tarjan_resolve(env, types, m_structs, m_enums, idx, use_mod, key, mut walk, mut scratch) }
     if try_cached_digest(key, mut walk) is .Some(d) { return d }
-    ensure_scc_digest(env, key, mut walk, mut scratch)
+    ensure_scc_digest(env, types, m_structs, m_enums, idx, use_mod, key, mut walk, mut scratch)
+}
+
+priv fn nominal_digest(env: LayoutEnv, kind: NominalKind, def: u32, mut walk: LayoutWalk, mut scratch: buf<u8>) -> blood.Hash {
+    nominal_digest_in(env, env.types, [], [], empty_layout_index(), false, kind, def, mut walk, mut scratch)
 }
 
 priv fn emit_nominal_hashes<A, B>(primary: Map<u32, A>, exclude: Map<u32, B>, kind: NominalKind, walk: LayoutWalk, mut out: Map<u32, LayoutHash>) {
@@ -376,16 +464,35 @@ priv fn emit_nominal_hashes<A, B>(primary: Map<u32, A>, exclude: Map<u32, B>, ki
 priv fn compute_nominal_layouts_with_walk(env: LayoutEnv, mut walk: LayoutWalk) -> Map<u32, LayoutHash> {
     let scratch: buf<u8> = std.buf.new()
     scratch.reserve(512)
+    let idx = empty_layout_index()
     for d in env.structs.keys_view() {
         if env.enums.contains(d) { continue }
-        let _ = nominal_digest(env, NominalKind.Struct, d, mut walk, mut scratch)
+        let _ = nominal_digest_in(env, env.types, [], [], idx, false, NominalKind.Struct, d, mut walk, mut scratch)
     }
     for d in env.enums.keys_view() {
         if env.structs.contains(d) { continue }
-        let _ = nominal_digest(env, NominalKind.Enum, d, mut walk, mut scratch)
+        let _ = nominal_digest_in(env, env.types, [], [], idx, false, NominalKind.Enum, d, mut walk, mut scratch)
     }
     let out: Map<u32, LayoutHash> = Map.with_capacity(walk.acyclic.len())
     emit_nominal_hashes(env.structs, env.enums, NominalKind.Struct, walk, mut out)
     emit_nominal_hashes(env.enums, env.structs, NominalKind.Enum, walk, mut out)
+    out
+}
+
+priv fn compute_nominal_layouts_module_with_walk(m: BirModule, idx: LayoutIndex, mut walk: LayoutWalk) -> Map<u32, LayoutHash> {
+    let scratch: buf<u8> = std.buf.new()
+    scratch.reserve(512)
+    let env = empty_layout_env()
+    for d in idx.structs.keys_view() {
+        if idx.enums.contains(d) { continue }
+        let _ = nominal_digest_in(env, m.types, m.structs, m.enums, idx, true, NominalKind.Struct, d, mut walk, mut scratch)
+    }
+    for d in idx.enums.keys_view() {
+        if idx.structs.contains(d) { continue }
+        let _ = nominal_digest_in(env, m.types, m.structs, m.enums, idx, true, NominalKind.Enum, d, mut walk, mut scratch)
+    }
+    let out: Map<u32, LayoutHash> = Map.with_capacity(walk.acyclic.len())
+    emit_nominal_hashes(idx.structs, idx.enums, NominalKind.Struct, walk, mut out)
+    emit_nominal_hashes(idx.enums, idx.structs, NominalKind.Enum, walk, mut out)
     out
 }

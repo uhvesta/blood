@@ -506,5 +506,5 @@ priv fn emit_entry_unit_labeled(prog: blood.query.ClosedBundle, const_by_hash: M
 pub fn state_abi_from_nominals(root: blood.link.LayoutId, nominals: Map<blood.link.LayoutId, blood.link.NominalLayout>) -> compiler.StateAbiHash fails { EmitFault } {
     let st = entry_shim_new()
     let def = emit_intern_nominal(root, nominals, mut st)?
-    compiler.state_abi_hash(compiler.layout_env_from_module(st.module), def) ?? fail EmitFault.BodyGap { item: "state abi", reason: "the state ABI walk reached a type or nominal the module does not hold" }
+    compiler.state_abi_hash_module(st.module, def) ?? fail EmitFault.BodyGap { item: "state abi", reason: "the state ABI walk reached a type or nominal the module does not hold" }
 }

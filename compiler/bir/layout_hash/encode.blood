@@ -3,10 +3,10 @@
 namespace compiler
 
 @inline
-priv fn is_ty_leaf(env: LayoutEnv, ty: u32) -> bool {
+priv fn is_ty_leaf(types: Vec<BirTypeNode>, ty: u32) -> bool {
     let ti = ty.to_u64()
-    if ti >= env.types.len() { return false }
-    match env.types[ti] {
+    if ti >= types.len() { return false }
+    match types[ti] {
         BirTypeNode.Unit | BirTypeNode.Bool | BirTypeNode.Scalar { .. } | BirTypeNode.Str
         | BirTypeNode.Simd { .. } | BirTypeNode.Struct { .. } | BirTypeNode.Enum { .. } => true
         _ => false
@@ -14,12 +14,12 @@ priv fn is_ty_leaf(env: LayoutEnv, ty: u32) -> bool {
 }
 
 @inline
-priv fn is_unary_of_leaf(env: LayoutEnv, ty: u32) -> bool {
+priv fn is_unary_of_leaf(types: Vec<BirTypeNode>, ty: u32) -> bool {
     let ti = ty.to_u64()
-    if ti >= env.types.len() { return false }
-    match env.types[ti] {
+    if ti >= types.len() { return false }
+    match types[ti] {
         BirTypeNode.Buf { elem } | BirTypeNode.Slice { elem } | BirTypeNode.View { elem }
-        | BirTypeNode.Mut { elem } | BirTypeNode.Array { elem, .. } | BirTypeNode.RuntimeCell { elem, .. } => is_ty_leaf(env, elem)
+        | BirTypeNode.Mut { elem } | BirTypeNode.Array { elem, .. } | BirTypeNode.RuntimeCell { elem, .. } => is_ty_leaf(types, elem)
         _ => false
     }
 }
@@ -101,10 +101,10 @@ priv fn emit_nominal_ref(mut out: buf<u8>, kind: NominalKind, def: u32, ctx: Enc
 /// Emit a leaf `ty` directly; returns `Compound` for non-leaf types and `Gap` on OOB or missing
 /// nominal digest.
 @inline
-priv fn emit_ty_leaf(mut out: buf<u8>, env: LayoutEnv, ty: u32, ctx: EncodeCtx, scc: SccEntry, walk: LayoutWalk) -> LeafEmit {
+priv fn emit_ty_leaf(mut out: buf<u8>, types: Vec<BirTypeNode>, ty: u32, ctx: EncodeCtx, scc: SccEntry, walk: LayoutWalk) -> LeafEmit {
     let ti = ty.to_u64()
-    if ti >= env.types.len() { return LeafEmit.Gap }
-    match env.types[ti] {
+    if ti >= types.len() { return LeafEmit.Gap }
+    match types[ti] {
         BirTypeNode.Unit => { out.push(85u8); LeafEmit.Ok }
         BirTypeNode.Bool => { out.push(66u8); LeafEmit.Ok }
         BirTypeNode.Scalar { scalar } => { out.push(75u8); out.push(58u8); out.push_str(scalar_spelling(scalar)); LeafEmit.Ok }
@@ -141,8 +141,8 @@ priv fn pool_append_ty(mut pool: buf<u8>, bytes: [u8]) -> CachedTy {
 /// Emit a child `ty` from the active mode's cache (`acyclic_tys` outside SCCs, `frame_tys` inside
 /// `SccDfs`/`SccWl`). Fails closed (`false`) if a compound child is missing.
 @inline
-priv fn emit_ty_child(mut out: buf<u8>, env: LayoutEnv, ty: u32, ctx: EncodeCtx, scc: SccEntry, walk: LayoutWalk) -> bool {
-    match emit_ty_leaf(mut out, env, ty, ctx, scc, walk) {
+priv fn emit_ty_child(mut out: buf<u8>, types: Vec<BirTypeNode>, ty: u32, ctx: EncodeCtx, scc: SccEntry, walk: LayoutWalk) -> bool {
+    match emit_ty_leaf(mut out, types, ty, ctx, scc, walk) {
         LeafEmit.Ok => return true
         LeafEmit.Gap => return false
         LeafEmit.Compound => ()
@@ -151,55 +151,55 @@ priv fn emit_ty_child(mut out: buf<u8>, env: LayoutEnv, ty: u32, ctx: EncodeCtx,
 }
 
 @overflow(wrap)
-priv fn encode_fn_sig_shallow(mut out: buf<u8>, head: str, params: Vec<BirFnParam>, ret: u32, env: LayoutEnv, ctx: EncodeCtx, scc: SccEntry, walk: LayoutWalk) -> bool {
+priv fn encode_fn_sig_shallow(mut out: buf<u8>, head: str, params: Vec<BirFnParam>, ret: u32, types: Vec<BirTypeNode>, ctx: EncodeCtx, scc: SccEntry, walk: LayoutWalk) -> bool {
     out.push_str(head)
     for i in 0..params.len() {
         if i > 0 { out.push(44u8) }
         out.push_str(unit_conv_key(params[i].convention)); out.push(58u8)
-        if !emit_ty_child(mut out, env, params[i].ty, ctx, scc, walk) { return false }
+        if !emit_ty_child(mut out, types, params[i].ty, ctx, scc, walk) { return false }
     }
     out.push_str("->")
-    if !emit_ty_child(mut out, env, ret, ctx, scc, walk) { return false }
+    if !emit_ty_child(mut out, types, ret, ctx, scc, walk) { return false }
     out.push(41u8)
     true
 }
 
 @inline
-priv fn encode_unary_ty_shallow(mut out: buf<u8>, head: str, elem: u32, env: LayoutEnv, ctx: EncodeCtx, scc: SccEntry, walk: LayoutWalk) -> bool {
+priv fn encode_unary_ty_shallow(mut out: buf<u8>, head: str, elem: u32, types: Vec<BirTypeNode>, ctx: EncodeCtx, scc: SccEntry, walk: LayoutWalk) -> bool {
     out.push_str(head)
-    if !emit_ty_child(mut out, env, elem, ctx, scc, walk) { return false }
+    if !emit_ty_child(mut out, types, elem, ctx, scc, walk) { return false }
     out.push(41u8)
     true
 }
 
 @overflow(wrap)
-priv fn encode_ty_shallow(mut out: buf<u8>, env: LayoutEnv, ty: u32, ctx: EncodeCtx, scc: SccEntry, walk: LayoutWalk) -> bool {
+priv fn encode_ty_shallow(mut out: buf<u8>, types: Vec<BirTypeNode>, ty: u32, ctx: EncodeCtx, scc: SccEntry, walk: LayoutWalk) -> bool {
     let ti = ty.to_u64()
-    if ti >= env.types.len() { return false }
-    match env.types[ti] {
-        BirTypeNode.Buf { elem } => encode_unary_ty_shallow(mut out, "Buf(", elem, env, ctx, scc, walk)
-        BirTypeNode.Slice { elem } => encode_unary_ty_shallow(mut out, "Sl(", elem, env, ctx, scc, walk)
-        BirTypeNode.View { elem } => encode_unary_ty_shallow(mut out, "Vw(", elem, env, ctx, scc, walk)
-        BirTypeNode.Mut { elem } => encode_unary_ty_shallow(mut out, "Mt(", elem, env, ctx, scc, walk)
+    if ti >= types.len() { return false }
+    match types[ti] {
+        BirTypeNode.Buf { elem } => encode_unary_ty_shallow(mut out, "Buf(", elem, types, ctx, scc, walk)
+        BirTypeNode.Slice { elem } => encode_unary_ty_shallow(mut out, "Sl(", elem, types, ctx, scc, walk)
+        BirTypeNode.View { elem } => encode_unary_ty_shallow(mut out, "Vw(", elem, types, ctx, scc, walk)
+        BirTypeNode.Mut { elem } => encode_unary_ty_shallow(mut out, "Mt(", elem, types, ctx, scc, walk)
         BirTypeNode.RuntimeCell { kind, elem } => {
             let k: str = match kind { RuntimeCellKind.Shared => "Cell(Sh,", RuntimeCellKind.Channel => "Cell(Ch,", RuntimeCellKind.Sink => "Cell(Sk,", RuntimeCellKind.SlabArena => "Cell(Sa," }
-            encode_unary_ty_shallow(mut out, k, elem, env, ctx, scc, walk)
+            encode_unary_ty_shallow(mut out, k, elem, types, ctx, scc, walk)
         }
         BirTypeNode.Array { elem, len } => {
             out.push_str("Arr("); push_u64_buf(mut out, len.to_u64()); out.push(44u8)
-            if !emit_ty_child(mut out, env, elem, ctx, scc, walk) { return false }; out.push(41u8); true
+            if !emit_ty_child(mut out, types, elem, ctx, scc, walk) { return false }; out.push(41u8); true
         }
         BirTypeNode.Tuple { items } => {
             out.push_str("Tup(")
             for i in 0..items.len() {
                 if i > 0 { out.push(44u8) }
-                if !emit_ty_child(mut out, env, items[i], ctx, scc, walk) { return false }
+                if !emit_ty_child(mut out, types, items[i], ctx, scc, walk) { return false }
             }
             out.push(41u8)
             true
         }
-        BirTypeNode.Fn { params, ret } => encode_fn_sig_shallow(mut out, "Fn(", params, ret, env, ctx, scc, walk)
-        BirTypeNode.Closure { params, ret, forwards_fails } => encode_fn_sig_shallow(mut out, if forwards_fails { "ClosureF(" } else { "Closure(" }, params, ret, env, ctx, scc, walk)
+        BirTypeNode.Fn { params, ret } => encode_fn_sig_shallow(mut out, "Fn(", params, ret, types, ctx, scc, walk)
+        BirTypeNode.Closure { params, ret, forwards_fails } => encode_fn_sig_shallow(mut out, if forwards_fails { "ClosureF(" } else { "Closure(" }, params, ret, types, ctx, scc, walk)
         _ => false
     }
 }
@@ -208,10 +208,10 @@ priv fn encode_ty_shallow(mut out: buf<u8>, env: LayoutEnv, ty: u32, ctx: Encode
 /// time so LIFO traversal produces a strict post-order on cross-sibling DAGs). Returns `false` if
 /// `ty` is out of range or currently active on the DFS path.
 @inline
-priv fn push_uncached_ty(env: LayoutEnv, ty: u32, use_frame: bool, walk: LayoutWalk, visited: Set<u32>, active: Set<u32>, mut stack: Vec<u64>) -> bool {
+priv fn push_uncached_ty(types: Vec<BirTypeNode>, ty: u32, use_frame: bool, walk: LayoutWalk, visited: Set<u32>, active: Set<u32>, mut stack: Vec<u64>) -> bool {
     let ti = ty.to_u64()
-    if ti >= env.types.len() { return false }
-    if is_ty_leaf(env, ty) { return true }
+    if ti >= types.len() { return false }
+    if is_ty_leaf(types, ty) { return true }
     if active.contains(ty) { return false }
     if visited.contains(ty) { return true }
     if use_frame {
@@ -228,16 +228,16 @@ priv fn push_uncached_ty(env: LayoutEnv, ty: u32, use_frame: bool, walk: LayoutW
 /// reads/writes strictly `walk.frame_tys` so outer-walk cached entries cannot leak into SCC
 /// back-edges. Returns `false` on any cycle, out-of-range type, or missing cache/digest entry.
 @overflow(wrap)
-priv fn push_layout_ty(mut out: buf<u8>, env: LayoutEnv, root_ty: u32, is_root: bool, ctx: EncodeCtx, scc: SccEntry, mut walk: LayoutWalk) -> bool {
-    match emit_ty_leaf(mut out, env, root_ty, ctx, scc, walk) {
+priv fn push_layout_ty_in(mut out: buf<u8>, types: Vec<BirTypeNode>, root_ty: u32, is_root: bool, ctx: EncodeCtx, scc: SccEntry, mut walk: LayoutWalk) -> bool {
+    match emit_ty_leaf(mut out, types, root_ty, ctx, scc, walk) {
         LeafEmit.Ok => return true
         LeafEmit.Gap => return false
         LeafEmit.Compound => ()
     }
     let use_frame = !(ctx.mode is TyMode.Acyclic)
     if !is_root && emit_ty_cache(mut out, walk, root_ty, use_frame) { return true }
-    if is_unary_of_leaf(env, root_ty) {
-        return encode_ty_shallow(mut out, env, root_ty, ctx, scc, walk)
+    if is_unary_of_leaf(types, root_ty) {
+        return encode_ty_shallow(mut out, types, root_ty, ctx, scc, walk)
     }
     let visited: Set<u32> = Set.new()
     let active: Set<u32> = Set.new()
@@ -254,24 +254,24 @@ priv fn push_layout_ty(mut out: buf<u8>, env: LayoutEnv, root_ty: u32, is_root: 
         }
         if !visited.insert(ty) { continue }
         let ti = ty.to_u64()
-        if ti >= env.types.len() { return false }
+        if ti >= types.len() { return false }
         let _ = active.insert(ty)
         stack.push((ti << 1) | 1)
-        match env.types[ti] {
+        match types[ti] {
             BirTypeNode.Buf { elem } | BirTypeNode.Slice { elem } | BirTypeNode.View { elem }
             | BirTypeNode.Mut { elem } | BirTypeNode.Array { elem, .. } | BirTypeNode.RuntimeCell { elem, .. } => {
-                if !push_uncached_ty(env, elem, use_frame, walk, visited, active, mut stack) { return false }
+                if !push_uncached_ty(types, elem, use_frame, walk, visited, active, mut stack) { return false }
             }
             BirTypeNode.Tuple { items } => {
                 for i in 0..items.len() {
-                    if !push_uncached_ty(env, items[i], use_frame, walk, visited, active, mut stack) { return false }
+                    if !push_uncached_ty(types, items[i], use_frame, walk, visited, active, mut stack) { return false }
                 }
             }
             BirTypeNode.Fn { params, ret } | BirTypeNode.Closure { params, ret, .. } => {
                 for i in 0..params.len() {
-                    if !push_uncached_ty(env, params[i].ty, use_frame, walk, visited, active, mut stack) { return false }
+                    if !push_uncached_ty(types, params[i].ty, use_frame, walk, visited, active, mut stack) { return false }
                 }
-                if !push_uncached_ty(env, ret, use_frame, walk, visited, active, mut stack) { return false }
+                if !push_uncached_ty(types, ret, use_frame, walk, visited, active, mut stack) { return false }
             }
             _ => return false
         }
@@ -281,10 +281,10 @@ priv fn push_layout_ty(mut out: buf<u8>, env: LayoutEnv, root_ty: u32, is_root: 
     let ok = for i in 0..no {
         let ty = order[i]
         if is_root && i + 1 == no {
-            if !encode_ty_shallow(mut out, env, ty, ctx, scc, walk) { break false }
+            if !encode_ty_shallow(mut out, types, ty, ctx, scc, walk) { break false }
         } else {
             tmp.truncate(0)
-            if !encode_ty_shallow(mut tmp, env, ty, ctx, scc, walk) { break false }
+            if !encode_ty_shallow(mut tmp, types, ty, ctx, scc, walk) { break false }
             let raw_len = tmp.len()
             let entry = if raw_len > TY_DIGEST_THRESHOLD {
                 CachedTy.Digest(layout_digest_bytes(tmp.view_of(), walk.identity))
@@ -298,6 +298,11 @@ priv fn push_layout_ty(mut out: buf<u8>, env: LayoutEnv, root_ty: u32, is_root: 
     if !ok { return false }
     if !is_root && !emit_ty_cache(mut out, walk, root_ty, use_frame) { return false }
     true
+}
+
+@overflow(wrap)
+priv fn push_layout_ty(mut out: buf<u8>, env: LayoutEnv, root_ty: u32, is_root: bool, ctx: EncodeCtx, scc: SccEntry, mut walk: LayoutWalk) -> bool {
+    push_layout_ty_in(mut out, env.types, root_ty, is_root, ctx, scc, mut walk)
 }
 
 @overflow(wrap)
@@ -332,11 +337,11 @@ priv fn emit_enum_group(mut out: buf<u8>, cur_key: u64, group: Vec<u64>, ctx: En
     true
 }
 
-priv fn encode_layout_fields(mut out: buf<u8>, env: LayoutEnv, fields: Vec<BirField>, ranges: Vec<Option<WrappingRange>>, repr: BirRepr, align: u32, ctx: EncodeCtx, scc: SccEntry, mut walk: LayoutWalk) -> bool {
+priv fn encode_layout_fields(mut out: buf<u8>, types: Vec<BirTypeNode>, fields: Vec<BirField>, ranges: Vec<Option<WrappingRange>>, repr: BirRepr, align: u32, ctx: EncodeCtx, scc: SccEntry, mut walk: LayoutWalk) -> bool {
     for i in 0..fields.len() {
         if i > 0 { out.push(44u8) }
         push_layout_member(mut out, fields[i].name, walk.identity)
-        if !push_layout_ty(mut out, env, fields[i].ty, false, ctx, scc, mut walk) { return false }
+        if !push_layout_ty_in(mut out, types, fields[i].ty, false, ctx, scc, mut walk) { return false }
     }
     push_layout_ranges(mut out, ranges)
     push_layout_repr(mut out, repr, align, fields)
@@ -344,34 +349,88 @@ priv fn encode_layout_fields(mut out: buf<u8>, env: LayoutEnv, fields: Vec<BirFi
 }
 
 @overflow(wrap)
-priv fn encode_nominal_body(mut out: buf<u8>, env: LayoutEnv, key: u64, group: Vec<u64>, ctx: EncodeCtx, scc: SccEntry, mut walk: LayoutWalk) -> bool {
+priv fn encode_struct_body(
+    mut out: buf<u8>,
+    s: BirStructDef,
+    def: u32,
+    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
+    m_structs: Vec<BirStructDef>,
+    idx: LayoutIndex,
+    use_mod: bool,
+    ctx: EncodeCtx,
+    scc: SccEntry,
+    mut walk: LayoutWalk,
+) -> bool {
+    out.push(83u8); out.push(40u8)
+    if !encode_layout_fields(mut out, types, s.fields, s.field_ranges, s.repr, s.align, ctx, scc, mut walk) { return false }
+    if s.interior_mut { out.push(73u8) }
+    if s.copy { out.push(67u8) }
+    if s.linear { out.push(76u8) }
+    if is_compact_c_handle_row_in(env, types, m_structs, idx, use_mod, def) { out.push(72u8) }
+    out.push(41u8)
+    true
+}
+
+@overflow(wrap)
+priv fn encode_enum_body(
+    mut out: buf<u8>,
+    e: BirEnumDef,
+    types: Vec<BirTypeNode>,
+    key: u64,
+    group: Vec<u64>,
+    ctx: EncodeCtx,
+    scc: SccEntry,
+    mut walk: LayoutWalk,
+) -> bool {
+    out.push(69u8); out.push(40u8)
+    for v in 0..e.variants.len() {
+        if v > 0 { out.push(124u8) }
+        push_layout_member(mut out, e.variants[v].name, walk.identity)
+        if !encode_layout_fields(mut out, types, e.variants[v].fields, e.variants[v].field_ranges, BirRepr.Default, 0, ctx, scc, mut walk) { return false }
+    }
+    push_layout_repr(mut out, e.repr, e.align, [])
+    if e.copy { out.push(67u8) }
+    if e.linear { out.push(76u8) }
+    if !emit_enum_group(mut out, key, group, ctx, scc, walk) { return false }
+    out.push(41u8)
+    true
+}
+
+@overflow(wrap)
+priv fn encode_nominal_body_in(
+    mut out: buf<u8>,
+    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
+    m_structs: Vec<BirStructDef>,
+    m_enums: Vec<BirEnumDef>,
+    idx: LayoutIndex,
+    use_mod: bool,
+    key: u64,
+    group: Vec<u64>,
+    ctx: EncodeCtx,
+    scc: SccEntry,
+    mut walk: LayoutWalk,
+) -> bool {
     let def = nominal_key_def(key)
     match nominal_key_kind(key) {
         NominalKind.Struct => {
-            let .Some(s) = env.structs.get_view(def) else { return false }
-            out.push(83u8); out.push(40u8)
-            if !encode_layout_fields(mut out, env, s.fields, s.field_ranges, s.repr, s.align, ctx, scc, mut walk) { return false }
-            if s.interior_mut { out.push(73u8) }
-            if s.copy { out.push(67u8) }
-            if s.linear { out.push(76u8) }
-            if is_compact_c_handle_row(env, def) { out.push(72u8) }
-            out.push(41u8)
-            true
+            if use_mod {
+                let .Some(i) = idx.structs.get_view(def) else { return false }
+                encode_struct_body(mut out, m_structs[i.to_owned()], def, env, types, m_structs, idx, use_mod, ctx, scc, mut walk)
+            } else {
+                let .Some(s) = env.structs.get_view(def) else { return false }
+                encode_struct_body(mut out, s, def, env, types, m_structs, idx, use_mod, ctx, scc, mut walk)
+            }
         }
         NominalKind.Enum => {
-            let .Some(e) = env.enums.get_view(def) else { return false }
-            out.push(69u8); out.push(40u8)
-            for v in 0..e.variants.len() {
-                if v > 0 { out.push(124u8) }
-                push_layout_member(mut out, e.variants[v].name, walk.identity)
-                if !encode_layout_fields(mut out, env, e.variants[v].fields, e.variants[v].field_ranges, BirRepr.Default, 0, ctx, scc, mut walk) { return false }
+            if use_mod {
+                let .Some(i) = idx.enums.get_view(def) else { return false }
+                encode_enum_body(mut out, m_enums[i.to_owned()], types, key, group, ctx, scc, mut walk)
+            } else {
+                let .Some(e) = env.enums.get_view(def) else { return false }
+                encode_enum_body(mut out, e, types, key, group, ctx, scc, mut walk)
             }
-            push_layout_repr(mut out, e.repr, e.align, [])
-            if e.copy { out.push(67u8) }
-            if e.linear { out.push(76u8) }
-            if !emit_enum_group(mut out, key, group, ctx, scc, walk) { return false }
-            out.push(41u8)
-            true
         }
     }
 }

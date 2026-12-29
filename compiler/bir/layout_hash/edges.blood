@@ -90,7 +90,7 @@ priv fn reverse_tail_u64(mut xs: Vec<u64>, from: u64) {
 /// uncached compound children onto `stack`.
 @inline
 priv fn push_ty_nom_child(
-    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
     c: u32,
     start: u64,
     active: Set<u32>,
@@ -99,8 +99,8 @@ priv fn push_ty_nom_child(
     mut stack: Vec<u64>,
 ) -> bool {
     let ci = c.to_u64()
-    if ci >= env.types.len() { return false }
-    match env.types[ci] {
+    if ci >= types.len() { return false }
+    match types[ci] {
         BirTypeNode.Unit | BirTypeNode.Bool | BirTypeNode.Scalar { .. } | BirTypeNode.Str | BirTypeNode.Simd { .. } => true
         BirTypeNode.Struct { def } => {
             let _ = push_dedup_tail(mut frame_children, start, nominal_key(NominalKind.Struct, def))
@@ -221,7 +221,7 @@ priv fn build_ty_noms(frame_children: Vec<u64>, start: u64, end: u64, mut walk: 
 /// caching a partial summary for an active DFS node. Returns `false` on an out-of-range type or a
 /// non-nominal cycle (marking every active ancestor `Bad`).
 @overflow(wrap)
-priv fn ensure_ty_noms(env: LayoutEnv, root_ty: u32, mut walk: LayoutWalk) -> bool {
+priv fn ensure_ty_noms(types: Vec<BirTypeNode>, root_ty: u32, mut walk: LayoutWalk) -> bool {
     let active: Set<u32> = Set.new()
     let stack: Vec<u64> = [root_ty.to_u64() << 1]
     let frame_children: Vec<u64> = []
@@ -253,7 +253,7 @@ priv fn ensure_ty_noms(env: LayoutEnv, root_ty: u32, mut walk: LayoutWalk) -> bo
             continue
         }
         let ti = ty.to_u64()
-        if ti >= env.types.len() {
+        if ti >= types.len() {
             mark_active_ty_bad(stack, mut walk)
             return false
         }
@@ -261,22 +261,22 @@ priv fn ensure_ty_noms(env: LayoutEnv, root_ty: u32, mut walk: LayoutWalk) -> bo
         stack.push((ti << 1) | 1)
         let start = frame_children.len()
         let stack_base = stack.len()
-        let ok = match env.types[ti] {
+        let ok = match types[ti] {
             BirTypeNode.Buf { elem } | BirTypeNode.Slice { elem } | BirTypeNode.View { elem }
             | BirTypeNode.Mut { elem } | BirTypeNode.Array { elem, .. } | BirTypeNode.RuntimeCell { elem, .. } =>
-                push_ty_nom_child(env, elem, start, active, walk, mut frame_children, mut stack)
+                push_ty_nom_child(types, elem, start, active, walk, mut frame_children, mut stack)
             BirTypeNode.Tuple { items } => for i in 0..items.len() {
                 walk.edge_tuple_item_visits += 1
-                if !push_ty_nom_child(env, items[i], start, active, walk, mut frame_children, mut stack) {
+                if !push_ty_nom_child(types, items[i], start, active, walk, mut frame_children, mut stack) {
                     break false
                 }
             } else { true }
             BirTypeNode.Fn { params, ret } | BirTypeNode.Closure { params, ret, .. } =>
                 (for i in 0..params.len() {
-                    if !push_ty_nom_child(env, params[i].ty, start, active, walk, mut frame_children, mut stack) {
+                    if !push_ty_nom_child(types, params[i].ty, start, active, walk, mut frame_children, mut stack) {
                         break false
                     }
-                } else { true }) && push_ty_nom_child(env, ret, start, active, walk, mut frame_children, mut stack)
+                } else { true }) && push_ty_nom_child(types, ret, start, active, walk, mut frame_children, mut stack)
             BirTypeNode.Unit | BirTypeNode.Bool | BirTypeNode.Scalar { .. } | BirTypeNode.Str
             | BirTypeNode.Simd { .. } | BirTypeNode.Struct { .. } | BirTypeNode.Enum { .. } => false
         }
@@ -362,7 +362,7 @@ priv fn emit_cached_ty_noms(
 /// `walk.ty_noms`. Returns `false` on an out-of-range type or a non-nominal `BirTypeNode` cycle.
 @overflow(wrap)
 priv fn collect_ty_nominals(
-    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
     root_ty: u32,
     mut ordered: Vec<u64>,
     mut seen_nom: Set<u64>,
@@ -370,8 +370,8 @@ priv fn collect_ty_nominals(
     mut walk: LayoutWalk,
 ) -> bool {
     let r = root_ty.to_u64()
-    if r >= env.types.len() { return false }
-    match env.types[r] {
+    if r >= types.len() { return false }
+    match types[r] {
         BirTypeNode.Unit | BirTypeNode.Bool | BirTypeNode.Scalar { .. } | BirTypeNode.Str | BirTypeNode.Simd { .. } => return true
         BirTypeNode.Struct { def } => {
             let k = nominal_key(NominalKind.Struct, def)
@@ -389,57 +389,103 @@ priv fn collect_ty_nominals(
     if walk.ty_noms.get_view(root_ty) is .Some(entry) {
         return emit_cached_ty_noms(root_ty, entry.to_owned(), mut ordered, mut seen_nom, mut seen_ty, mut walk)
     }
-    if !ensure_ty_noms(env, root_ty, mut walk) { return false }
+    if !ensure_ty_noms(types, root_ty, mut walk) { return false }
     let .Some(entry) = walk.ty_noms.get_view(root_ty) else { return false }
     emit_cached_ty_noms(root_ty, entry.to_owned(), mut ordered, mut seen_nom, mut seen_ty, mut walk)
 }
 
 @overflow(wrap)
-priv fn collect_nominal_edges(env: LayoutEnv, key: u64, mut walk: LayoutWalk) -> NominalEdges {
-    let kind = nominal_key_kind(key)
-    let def = nominal_key_def(key)
-    let ok_kind = match kind {
-        NominalKind.Struct => env.structs.contains(def) && !env.enums.contains(def)
-        NominalKind.Enum => env.enums.contains(def) && !env.structs.contains(def)
-    }
-    if !ok_kind { return NominalEdges { ordered: [], group: [], has_gap: true } }
+priv fn collect_struct_edges(s: BirStructDef, types: Vec<BirTypeNode>, mut walk: LayoutWalk) -> NominalEdges {
     let ordered: Vec<u64> = []
     let seen_nom: Set<u64> = Set.new()
     let seen_ty: Set<u32> = Set.new()
-    match kind {
-        NominalKind.Struct => {
-            let .Some(s) = env.structs.get_view(def) else { return NominalEdges { ordered: [], group: [], has_gap: true } }
-            for i in 0..s.fields.len() {
-                if !collect_ty_nominals(env, s.fields[i].ty, mut ordered, mut seen_nom, mut seen_ty, mut walk) {
-                    return NominalEdges { ordered: [], group: [], has_gap: true }
-                }
-            }
-            NominalEdges { ordered, group: [], has_gap: false }
-        }
-        NominalKind.Enum => {
-            let .Some(e) = env.enums.get_view(def) else { return NominalEdges { ordered: [], group: [], has_gap: true } }
-            for v in 0..e.variants.len() {
-                let fs = e.variants[v].fields
-                for fi in 0..fs.len() {
-                    if !collect_ty_nominals(env, fs[fi].ty, mut ordered, mut seen_nom, mut seen_ty, mut walk) {
-                        return NominalEdges { ordered: [], group: [], has_gap: true }
-                    }
-                }
-            }
-            let group: Vec<u64> = []
-            let ng = e.group.len()
-            if ng > 0 {
-                let seen_g: Set<u64> = Set.with_capacity(ng)
-                for g in 0..ng {
-                    let gd = e.group[g]
-                    let .Some(gkind) = resolve_nominal_kind(env, gd) else {
-                        return NominalEdges { ordered: [], group: [], has_gap: true }
-                    }
-                    let gkey = nominal_key(gkind, gd)
-                    if seen_g.insert(gkey) { group.push(gkey) }
-                }
-            }
-            NominalEdges { ordered, group, has_gap: false }
+    for i in 0..s.fields.len() {
+        if !collect_ty_nominals(types, s.fields[i].ty, mut ordered, mut seen_nom, mut seen_ty, mut walk) {
+            return NominalEdges { ordered: [], group: [], has_gap: true }
         }
     }
+    NominalEdges { ordered, group: [], has_gap: false }
+}
+
+@overflow(wrap)
+priv fn collect_enum_edges(
+    e: BirEnumDef,
+    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
+    idx: LayoutIndex,
+    use_mod: bool,
+    mut walk: LayoutWalk,
+) -> NominalEdges {
+    let ordered: Vec<u64> = []
+    let seen_nom: Set<u64> = Set.new()
+    let seen_ty: Set<u32> = Set.new()
+    for v in 0..e.variants.len() {
+        let fs = e.variants[v].fields
+        for fi in 0..fs.len() {
+            if !collect_ty_nominals(types, fs[fi].ty, mut ordered, mut seen_nom, mut seen_ty, mut walk) {
+                return NominalEdges { ordered: [], group: [], has_gap: true }
+            }
+        }
+    }
+    let group: Vec<u64> = []
+    let ng = e.group.len()
+    if ng > 0 {
+        let seen_g: Set<u64> = Set.with_capacity(ng)
+        for g in 0..ng {
+            let gd = e.group[g]
+            let .Some(gkind) = resolve_nominal_kind_in(env, idx, use_mod, gd) else {
+                return NominalEdges { ordered: [], group: [], has_gap: true }
+            }
+            let gkey = nominal_key(gkind, gd)
+            if seen_g.insert(gkey) { group.push(gkey) }
+        }
+    }
+    NominalEdges { ordered, group, has_gap: false }
+}
+
+@overflow(wrap)
+priv fn collect_nominal_edges_in(
+    env: LayoutEnv,
+    types: Vec<BirTypeNode>,
+    m_structs: Vec<BirStructDef>,
+    m_enums: Vec<BirEnumDef>,
+    idx: LayoutIndex,
+    use_mod: bool,
+    key: u64,
+    mut walk: LayoutWalk,
+) -> NominalEdges {
+    let kind = nominal_key_kind(key)
+    let def = nominal_key_def(key)
+    let has_s = if use_mod { idx.structs.contains(def) } else { env.structs.contains(def) }
+    let has_e = if use_mod { idx.enums.contains(def) } else { env.enums.contains(def) }
+    let ok_kind = match kind {
+        NominalKind.Struct => has_s && !has_e
+        NominalKind.Enum => has_e && !has_s
+    }
+    if !ok_kind { return NominalEdges { ordered: [], group: [], has_gap: true } }
+    match kind {
+        NominalKind.Struct => {
+            if use_mod {
+                let .Some(i) = idx.structs.get_view(def) else { return NominalEdges { ordered: [], group: [], has_gap: true } }
+                collect_struct_edges(m_structs[i.to_owned()], types, mut walk)
+            } else {
+                let .Some(s) = env.structs.get_view(def) else { return NominalEdges { ordered: [], group: [], has_gap: true } }
+                collect_struct_edges(s, types, mut walk)
+            }
+        }
+        NominalKind.Enum => {
+            if use_mod {
+                let .Some(i) = idx.enums.get_view(def) else { return NominalEdges { ordered: [], group: [], has_gap: true } }
+                collect_enum_edges(m_enums[i.to_owned()], env, types, idx, use_mod, mut walk)
+            } else {
+                let .Some(e) = env.enums.get_view(def) else { return NominalEdges { ordered: [], group: [], has_gap: true } }
+                collect_enum_edges(e, env, types, idx, use_mod, mut walk)
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn collect_nominal_edges(env: LayoutEnv, key: u64, mut walk: LayoutWalk) -> NominalEdges {
+    collect_nominal_edges_in(env, env.types, [], [], empty_layout_index(), false, key, mut walk)
 }

@@ -191,7 +191,7 @@ priv fn write_meta_intrinsic(ctx: IntrinsicCtx, row: blood.intrinsics.IntrinsicI
             // to link would hash a stand-in every such type shares.
             let ty = write_type_arg(ctx.env, ctx.type_args)?
             let _ = write_layout(ctx.env.module, mut memo.m64, .B64, ty)?
-            let h = compiler.state_abi_hash_ty(compiler.layout_env_from_module(ctx.env.module), ty) ?? fail .Shape
+            let h = compiler.state_abi_hash_ty_module(ctx.env.module, ty) ?? fail .Shape
             let bits = if row is .StateAbiLo { h.a } else { h.b }
             .Const { dst, value: .Scalar { scalar: .U64, bits } }
         }

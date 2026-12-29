@@ -53,11 +53,9 @@ priv fn emit_unit_opt_level_for(u: EmittedUnit, is_libllvm: bool, plan_level: i3
     plan_level
 }
 
-/// Verifies one unit's `bytes_hex` against `u.ir` and computes its tiered opt level
-/// (`(bytes_ok, opt_level)`) without touching non-`shareable` services.
-priv fn emit_stage_scan_unit(u: EmittedUnit, is_libllvm: bool, plan_level: i32) -> (bool, i32) {
-    if u.bytes_hex != emit_bytes_hex(u.ir) { return (false, 0i32) }
-    (true, emit_unit_opt_level_for(u, is_libllvm, plan_level))
+/// Verifies one unit's `bytes_hex` against `u.ir` without touching non-`shareable` services.
+priv fn emit_stage_scan_unit(u: EmittedUnit) -> bool {
+    u.bytes_hex == emit_bytes_hex(u.ir)
 }
 
 /// Return the eligible portable backing-object spec when `backing_objs` is present and the build
@@ -110,23 +108,20 @@ priv fn emit_stage_jobs(
     } else {
         emit_backing_spec_active(cfg.cc, cfg.purpose, cfg.remarks, backing_objs)
     }
-    let scans: Vec<(bool, i32)> = if n > 1u64 {
-        let is_libllvm: bool = cfg.cc.backend is CcBackend.LibLlvm
-        let plan_level: i32 = emit_llvm_options(cfg.cc).level
-        let out: Vec<(bool, i32)> = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
-            std.tasks.par_map(plan.units.view_of(), |u: EmittedUnit| -> (bool, i32) {
-                emit_stage_scan_unit(u, is_libllvm, plan_level)
+    let is_libllvm: bool = cfg.cc.backend is CcBackend.LibLlvm
+    let plan_level: i32 = emit_llvm_options(cfg.cc).level
+    if n > 1u64 {
+        let ok: Vec<bool> = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+            std.tasks.par_map(plan.units.view_of(), |u: EmittedUnit| -> bool {
+                emit_stage_scan_unit(u)
             })
         }
-        for i: u64 in 0..out.len() {
-            if !out[i].0 {
+        for i: u64 in 0..ok.len() {
+            if !ok[i] {
                 let u = plan.units[i]
                 fail EmitFault.StoreCorrupt { what: "unit bytes_hex mismatch: ${u.name}", at: i }
             }
         }
-        out
-    } else {
-        []
     }
     for i: u64 in 0..n {
         let u = plan.units[i]
@@ -200,7 +195,7 @@ priv fn emit_stage_jobs(
         } else {
             .None
         }
-        let stage_level: i32 = if n > 1u64 { scans[i].1 } else { emit_unit_opt_level(u, cfg.cc) }
+        let stage_level: i32 = emit_unit_opt_level_for(u, is_libllvm, plan_level)
         let tmp_ll: str = if write_ll {
             if !dir_ready { stage_dir = emit_make_stage_dir(objs_dir, pid, nonce)?; dir_ready = true }
             let path = "$stage_dir/${u.bytes_hex}.ll"

@@ -9317,3 +9317,11 @@ test "emit_cc_clang_identity_with rejects explicit LTO/PGO on non-Clang driver b
         assert ok_pgo.flags.contains("-fprofile-generate")
     }
 }
+
+test "emit_stage_scan_unit verifies bytes_hex integrity" {
+    let ir = "; empty\n"
+    let good = EmittedUnit { name: "shard_0", ir: ir.clone(), key: "k", bytes_hex: emit_bytes_hex(ir), shared: false }
+    let bad = EmittedUnit { name: "shard_0", ir, key: "k", bytes_hex: "deadbeef", shared: false }
+    assert emit_stage_scan_unit(good)
+    assert !emit_stage_scan_unit(bad)
+}

@@ -1788,3 +1788,25 @@ test "clear_tarjan releases oversized id_of capacity while retaining small maps 
     let .Some(e) = env.enums.get_view(888u32) else { assert false; return }
     assert e.variants.len() == 1 && e.variants[0].name == "First"
 }
+
+test "zero-clone module layout and state ABI hashes match layout_env_from_module" {
+    let m = verify_tables()
+    m.types.push(BirTypeNode.Bool)
+    m.types.push(BirTypeNode.Scalar { scalar: BirScalar.U64 })
+    m.types.push(BirTypeNode.Struct { def: 777u32 })
+    m.types.push(BirTypeNode.Enum { def: 888u32 })
+    m.types.push(BirTypeNode.Tuple { items: [2u32, 3u32] })
+    // Duplicate struct/enum defs: first-wins must match `layout_env_from_module`.
+    m.structs.push(BirStructDef { def: 777u32, fields: [BirField { name: "first", ty: 0u32 }], field_ranges: [] })
+    m.structs.push(BirStructDef { def: 777u32, fields: [BirField { name: "second", ty: 1u32 }], field_ranges: [] })
+    m.enums.push(BirEnumDef { def: 888u32, variants: [BirVariantDef { name: "First", fields: [BirField { name: "v", ty: 2u32 }], field_ranges: [] }], group: [] })
+    m.enums.push(BirEnumDef { def: 888u32, variants: [BirVariantDef { name: "Second", fields: [], field_ranges: [] }], group: [] })
+    let env = layout_env_from_module(m)
+    assert compute_nominal_layouts_module(m) == compute_nominal_layouts(env)
+    assert state_abi_hash_module(m, 777u32) == state_abi_hash(env, 777u32)
+    assert state_abi_hash_module(m, 888u32) == state_abi_hash(env, 888u32)
+    assert state_abi_hash_module(m, 999u32) == state_abi_hash(env, 999u32)
+    assert state_abi_hash_ty_module(m, 2u32) == state_abi_hash_ty(env, 2u32)
+    assert state_abi_hash_ty_module(m, 4u32) == state_abi_hash_ty(env, 4u32)
+    assert state_abi_hash_ty_module(m, 99u32) == state_abi_hash_ty(env, 99u32)
+}
