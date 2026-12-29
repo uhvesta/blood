@@ -4770,7 +4770,12 @@ test "band 2 rounds pair large Access rings and dag_pair prioritizes larger ring
     assert has_big
     // dag_pair with free == 1 dispatches the largest Access ring first.
     f.scanned = 0
-    let fence = blood_core.PublishFence { scope: 1, head: blood_core.SnapshotId { generation: 1, digest: blood_core.zero_digest() } }
+    let fence = blood_core.PublishFence {
+        scope: 1u64,
+        head: blood_core.SnapshotId { root: blood_core.ContentDigest.zero() },
+        generation: blood_core.CheckoutGen { value: 1u64 },
+        exact: blood_core.ContentDigest.zero(),
+    }
     let sched = DagSched { width: 4 }
     let packets: Vec<DagPacket> = []
     assert !dag_pair(mut f, mut sched, wave, 1, fence, mut packets)?

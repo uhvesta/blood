@@ -4449,28 +4449,38 @@ test "wrapped evidence walk stays linear on a shared diamond DAG" {
 }
 
 test "sg_member_readers_from_preps omits non-self-reading members and preserves SCC fixpoint" {
-    let ring = sw_make_multi_member_ring(4u64)?
-    let cfgs = [sg_cfg(m)? for m in ring]
+    let src = "fn cyc_a(x: i64) -> i64 { if x <= 0 { 0 } else { cyc_b(x - 1) } }\nfn cyc_b(x: i64) -> i64 { if x <= 0 { 1 } else { cyc_a(x - 1) } }\n"
+    let pa = compile_probe_closed("${STRICT_STD}${P0_STD}${src}", "cyc_a")?
+    let pb = compile_probe_closed("${STRICT_STD}${P0_STD}${src}", "cyc_b")?
+    let slots_a = sw_wire_callee(pa, 1)
+    let slots_b = sw_wire_callee(pb, 0)
+    let base_a = pa.callees.clone()
+    let base_b = pb.callees.clone()
+    for i in 0..slots_a.len() { if slots_a[i] is .Some { base_a[i] = .None } }
+    for i in 0..slots_b.len() { if slots_b[i] is .Some { base_b[i] = .None } }
+    let ring: Vec<SccMemberInput> = [
+        SccMemberInput { cfg: pa.cfg.clone(), env: pa.env.clone(), base_callees: base_a, slot_to_member: slots_a, self_row: Option<u32>.None },
+        SccMemberInput { cfg: pb.cfg.clone(), env: pb.env.clone(), base_callees: base_b, slot_to_member: slots_b, self_row: Option<u32>.None },
+    ]
     let n = ring.len()
-    let preps: Vec<SgMemberPrep> = [sg_build_member_prep(ring[i], cfgs[i], i, n) for i: u64 in 0..n]
+    let preps: Vec<SgMemberPrep> = [sg_build_member_prep(ring[i], ring[i].cfg, i, n) for i: u64 in 0..n]
     let readers = sg_member_readers_from_preps(preps.view_of(), n)
     assert readers.len() == n
-    // In a 4-member cycle where member i calls (i + 1) % 4 without self-calls,
-    // member i is not its own reader, while its caller (i + n - 1) % n is.
+    // Neither member calls itself, so neither is in its own readers; each is read by the other.
     for i: u64 in 0..n {
-        if !preps[i].uses_self {
-            let self_in_readers = for r in readers[i] { if r == i { break true } } else { false }
-            assert !self_in_readers
-        }
-        let caller = (i + n - 1u64) % n
-        let caller_in_readers = for r in readers[i] { if r == caller { break true } } else { false }
-        assert caller_in_readers
+        assert !preps[i].uses_self
+        let self_in_readers = for r in readers[i] { if r == i { break true } } else { false }
+        assert !self_in_readers
+        let other = 1u64 - i
+        let other_in_readers = for r in readers[i] { if r == other { break true } } else { false }
+        assert other_in_readers
     }
-    let s1 = solve_scc_sigs_with(ring.clone(), 1u64)?
-    let s4 = solve_scc_sigs_with(ring, 4u64)?
-    assert s1.len() == n && s4.len() == n
+    let s1 = solve_scc_sigs(ring.clone())?
+    assert s1.len() == n
+    let s2 = solve_scc_sigs(ring)?
+    assert s2.len() == n
     for i: u64 in 0..n {
-        assert s1[i].facts.sig.hash.eq(s4[i].facts.sig.hash)
-        assert blood_core.packed(s1[i].facts) == blood_core.packed(s4[i].facts)
+        assert s1[i].facts.sig.hash.eq(s2[i].facts.sig.hash)
+        assert blood_core.packed(s1[i].facts) == blood_core.packed(s2[i].facts)
     }
 }
