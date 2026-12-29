@@ -414,8 +414,8 @@ priv fn staged_test_make_obj(name: str, text_word: u8, relocs: Vec<compiler.Relo
         target: .Aarch64,
         text: [text_word, 0u8, 0u8, 0xd6u8],
         rodata: [],
-        symbols: [compiler.ObjSymDef { name, kind: .Global, section: .Text, at: 0u64 }],
-        relocs,
+        symbols: [compiler.ObjSymDef { name: name.clone(), kind: .Global, section: .Text, at: 0u64 }],
+        relocs: relocs.clone(),
     }
 }
 
