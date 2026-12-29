@@ -663,7 +663,7 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
         inp.fn_units.insert(node, u)
     }
     let has_selection = selection is .Some
-    { let _dead_selection = move selection }
+    selection = .None
     if consume_check {
         check.verified = Map.new()
         check.owner = Map.new()
@@ -673,7 +673,7 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
     plan.workers = if width < inp.workers { width } else { inp.workers }
     let leaf_pool = if !has_selection && work.len() > 1u64 { dev_build_leaf_pool(ctx, work) } else { DevLeafPool {} }
     let parts = dev_direct_parts(ctx, work, leaf_pool, plan.workers)
-    { let _dead_leaves = move leaf_pool }
+    leaf_pool = DevLeafPool {}
     let lowered: Vec<(blood.Hash, compiler.ObjImage, u8, Vec<str>)> = Vec.with_capacity(work.len())
     let any_inlined = false
     while parts.len() != 0 {
@@ -735,14 +735,14 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
         let memo = w.unit.content
         if !plan.direct.contains(memo) { inp.fn_units.insert(w.node, w.unit) }
     }
-    { let _dead_deps = move resolved_deps }
+    resolved_deps = Map.new()
     if !dropped_work_early && blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     plan.objects.reserve(by_name.len())
     for name in compiler.sorted_text(by_name.keys_view()) {
         let obj = by_name.remove(name) ?? fail EmitFault.BodyGap { item: name.clone(), reason: "missing object" }
         plan.objects.push(obj)
     }
-    { let _dead_by_name = move by_name }
+    by_name = Map.new()
     if compiler.target_from_triple(ctx.target) is .Some(.Aarch64MacOs) {
         // A new direct edge may target any existing provider definition,
         // even one reached only through other provider code on the cold link.
