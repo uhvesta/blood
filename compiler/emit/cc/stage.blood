@@ -615,7 +615,7 @@ priv fn compile_objects_backed(
     let objs_fd: std.os.DirFd = emit_ensure_real_dir(objs_dir)?
     defer std.os.DirFd.close_quiet(move objs_fd)
     let batch = emit_compile_objects_stage(plan, cfg, objs_dir, keep_stage, backing_objs, host_publish)?
-    emit_compile_objects_run(plan, cfg, keep_stage, move batch, Option.None)?
+    emit_compile_objects_run(plan, cfg, objs_dir, keep_stage, move batch, Option.None)?
 }
 
 /// Variant of [[compile_objects_backed]] that releases `plan.units[*].ir` as early as possible
@@ -635,19 +635,19 @@ priv fn compile_objects_backed_release(
     defer std.os.DirFd.close_quiet(move objs_fd)
     let batch = emit_compile_objects_stage(plan, cfg, objs_dir, keep_stage, backing_objs, host_publish)?
     if !release_ir {
-        return emit_compile_objects_run(plan, cfg, keep_stage, move batch, Option.None)?
+        return emit_compile_objects_run(plan, cfg, objs_dir, keep_stage, move batch, Option.None)?
     }
     let total = batch.st.jobs.len()
     if total == 0u64 || !batch.in_process {
         emit_clear_unit_irs(mut plan.units)
-        return emit_compile_objects_run(plan, cfg, keep_stage, move batch, Option.None)?
+        return emit_compile_objects_run(plan, cfg, objs_dir, keep_stage, move batch, Option.None)?
     }
     if blood.drive_core.env_is_one(LIBLLVM_TRACE_ENV) {
-        return emit_compile_objects_run(plan, cfg, keep_stage, move batch, Option.None)?
+        return emit_compile_objects_run(plan, cfg, objs_dir, keep_stage, move batch, Option.None)?
     }
     let owned_irs: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(emit_take_owned_job_irs(mut plan.units, batch.st.jobs))
     let res = try {
-        emit_compile_objects_run(plan, cfg, keep_stage, move batch, Option.Some(owned_irs))?
+        emit_compile_objects_run(plan, cfg, objs_dir, keep_stage, move batch, Option.Some(owned_irs))?
     } catch {
         err => {
             let _ = std.sync.Mutex.into_inner<Vec<str>>(move owned_irs)
@@ -661,11 +661,17 @@ priv fn compile_objects_backed_release(
 priv fn emit_compile_objects_run(
     plan: EmitPlan,
     cfg: EmitConfig,
+    objs_dir: str,
     keep_stage: bool,
     move batch: CcStagedBatch,
     owned_irs: Option<std.sync.Mutex<Vec<str>>>,
 ) -> CompileObjectsResult needs { std.os.Libc } fails { EmitFault } {
     let CcStagedBatch { st, pgo_builder, host_pub_cfg, pid, nonce, stage_dir, in_process, eff_cc } = move batch
+    let pgo_use = cc_is_pgo_use(cfg.cc)
+    let host_pub: Option<str> = match host_pub_cfg {
+        .Some((d, _)) => .Some(d.clone())
+        .None => .None
+    }
     let total = st.jobs.len()
     if total == 0 {
         return CompileObjectsResult {
