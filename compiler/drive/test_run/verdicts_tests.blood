@@ -1785,6 +1785,42 @@ test "K2 run replay: -k A and -k B project from an unfiltered k2-runs record" {
     }
 }
 
+test "K2 selection switch: -k A -> -k B -> -k A reuses run replay and query-wave cache without recompiling" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = lc_quiet()
+        defer { lc_restore(quiet) }
+        let saved_env = bp_save_env(["BLOOD_NO_VERDICT_CACHE"])
+        defer { bp_restore_env(saved_env) }
+
+        let dir = std.os.temp_dir(sse_tmp(), "k2-select-switch")?
+        defer { std.os.remove_all(dir) ?? () }
+        kf_seed_std(dir)?
+        let root = kv_app(dir)?
+        let disk = blood.drive_core.system_disk()
+        let req_a = TestRequest { filter: [".a"] }
+        let req_b = TestRequest { filter: ["b1"] }
+
+        // Default caching: each filter gets its own k2-runs slot; switching back to A replays at 0 producers.
+        let a1 = kv_remembered(mut disk, dir, root, req_a.clone())?
+        assert a1.ok && !a1.replayed && a1.passed == 2 && a1.executed == 2 && a1.cached == 0 && a1.exec_producers > 0
+        let b1 = kv_remembered(mut disk, dir, root, req_b.clone())?
+        assert b1.ok && !b1.replayed && b1.passed == 1 && b1.executed == 1 && b1.cached == 0
+        let a2 = kv_remembered(mut disk, dir, root, req_a.clone())?
+        assert a2.ok && a2.replayed && a2.passed == 2 && a2.executed == 0 && a2.cached == 2
+        assert a2.exec_producers == 0 && a2.exec_checks == 0
+
+        // Even with verdict caching disabled (forcing execution), switching A -> B -> A reuses
+        // the cross-root query-wave cache (`attach_facts`) without recompiling (`exec_producers == 0`).
+        blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "1")
+        let nc_a1 = kv_run(mut disk, dir, root, req_a.clone(), false)?
+        assert nc_a1.ok && nc_a1.passed == 2 && nc_a1.executed == 2 && nc_a1.cached == 0 && nc_a1.exec_producers == 0
+        let nc_b1 = kv_run(mut disk, dir, root, req_b.clone(), false)?
+        assert nc_b1.ok && nc_b1.passed == 1 && nc_b1.executed == 1 && nc_b1.cached == 0 && nc_b1.exec_producers == 0
+        let nc_a2 = kv_run(mut disk, dir, root, req_a.clone(), false)?
+        assert nc_a2.ok && nc_a2.passed == 2 && nc_a2.executed == 2 && nc_a2.cached == 0 && nc_a2.exec_producers == 0
+    }
+}
+
 test "K2 run and list replay: --frozen reads read-only, writes zero files, and rejects drift" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let quiet = lc_quiet()
