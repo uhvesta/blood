@@ -49,7 +49,7 @@ pub fn dev_cold(move plan: DevPlan, path: str, move request: DevCold, planner_st
     }
     if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     let publish_units = match move staged_units {
-        .Some(staged) => dev_load_staged_objects(move staged)?
+        .Some(staged) => dev_load_staged_objects(staged)?
         .None => move units
     }
     let image = blood.dev_arm64.publish_objects(publish_units, provider, path)?
