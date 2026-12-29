@@ -3439,3 +3439,183 @@ test "std proof lease rejects absent or changed FileId and cleanup keeps aliased
         assert !(std.sys.Fs.exists("$local_std/intern.pack")?)
     }
 }
+
+priv struct SeedCalleesStage {}
+
+impl blood_core.Stage<WaveRecorder> for SeedCalleesStage {
+    fn produce(s: Self, mut ctx: WaveRecorder, product: blood_core.Product) -> Vec<blood_core.Output> fails { blood_core.ReadFault } {
+        let _ = s
+        let .Member(id) = product.subject else { fail blood_core.ReadFault.Inconsistent }
+        match product.phase {
+            .Instance => {
+                let _ = required(mut ctx, .Input(blood.store_v2.member(id, .Binding)))?
+                let next_lo: u64 = if id.lo < 4 { id.lo + 1 } else { 1 }
+                let calls: Vec<UnitCall> = [UnitCall.root(blood_core.DefId { hi: LIBRARY_WRITER, lo: next_lo })]
+                [
+                    blood_core.Output { facet: .CheckedUnit, answer: .Ready([id.lo.to_u8()]) },
+                    blood_core.Output { facet: .Calls, answer: .Ready(blood_core.packed(calls)) },
+                ]
+            }
+            .Bake => {
+                let m1 = blood_core.DefId { hi: LIBRARY_WRITER, lo: 1 }
+                let seen = Set.new<blood_core.DefId>()
+                let _ = seen.insert(m1)
+                let todo: Vec<blood_core.DefId> = [m1]
+                let at: u64 = 0
+                let sum: u8 = 0
+                while at < todo.len() {
+                    let cur = todo[at]
+                    at += 1
+                    let inst = member_product(cur, .Instance)
+                    let body = required(mut ctx, .Output(output_key(inst, .CheckedUnit)))?
+                    if body.len() != 1 { fail blood_core.ReadFault.Inconsistent }
+                    sum += body[0]
+                    let calls_raw = required(mut ctx, .Output(output_key(inst, .Calls)))?
+                    let .Some(calls) = decode_unit_calls(calls_raw.view_of()) else {
+                        fail blood_core.ReadFault.Inconsistent
+                    }
+                    for call in calls {
+                        if seen.insert(call.key.id) { todo.push(call.key.id) }
+                    }
+                }
+                [blood_core.Output { facet: .BakedValue, answer: .Ready([sum]) }]
+            }
+            _ => fail blood_core.ReadFault.Inconsistent
+        }
+    }
+}
+
+priv fn seed_callees_build_proof(key: blood_core.ContentDigest, base_target: CloseTarget) -> StdSource needs { std.sys.Fs, std.sys.Process } fails { QueryFault, CacheFault, blood.store_v2.DiskFault, std.sys.IoError } {
+    let std_root = "/callees-std-cache"
+    let seed_dir = "/callees-seed-store"
+    std.sys.Fs.make_dir_all(std_root)?
+    let cuts = blood.store_v2.Cuts {}
+    blood.store_v2.initialize(seed_dir, 11, "std", mut cuts)?
+    let seed = blood.store_v2.recover_tip(seed_dir)?
+    let edits: Vec<blood_core.EditOp> = []
+    let shared = Set.new<blood_core.DraftId>()
+    for lo in 1..5u64 {
+        let draft = blood_core.DraftId { index: (lo - 1).to_u32() }
+        let _ = shared.insert(draft)
+        edits.push(.CreateDef {
+            birth: .Fresh(draft)
+            name: blood_core.DefName { pkg: "std", ns: "std", label: "c$lo" }
+            body: blood_core.DefDraft { form: [lo.to_u8()], slots: [] }
+        })
+    }
+    let .Ok(tree) = seed.prepare_layers(edits, shared, LIBRARY_WRITER)? else { fail CacheFault.Invariant }
+    seed.save_genesis(std_root, key, LIBRARY_WRITER, tree.id().root)?
+
+    let cert_req = proof_question()
+    cert_req.upstream = .Some(key)
+    cert_req.parameters.insert(close_target_key(), blood_core.packed(base_target))
+    let .Some(source) = StdSource.for_request(cert_req, std_root) else { fail CacheFault.Invariant }
+    std.sys.Fs.make_dir_all(source.dir)?
+    cert_req.cache_dir = source.dir.clone()
+    cert_req.scope = .Roots([
+        member_product(blood_core.DefId { hi: LIBRARY_WRITER, lo: 1 }, .Instance),
+        member_product(blood_core.DefId { hi: LIBRARY_WRITER, lo: 2 }, .Instance),
+        member_product(blood_core.DefId { hi: LIBRARY_WRITER, lo: 3 }, .Instance),
+        member_product(blood_core.DefId { hi: LIBRARY_WRITER, lo: 4 }, .Instance),
+    ])
+
+    let pin = CacheStamp.of(seed)
+    let c = engine_fresh(pin, cert_req)
+    defer c.close()
+    c.certifying = true
+    for lo in 1..5u64 {
+        assert (c.ordinals.intern(.Member(blood_core.DefId { hi: LIBRARY_WRITER, lo })) ?? 0).to_u64() == lo
+    }
+    let view = pin_delta(mut seed, .None)?
+    let wave = run_wave(mut c, mut seed, SeedCalleesStage {}, cert_req, .WhenClean, move view)?
+    assert wave.issues.len() == 0
+    let hints = std_hints(c.ordinals)
+    let seed_cuts = blood.store_v2.Cuts { mode: cert_req.sync.mode() }
+    seed.publish(mut seed_cuts)?
+    let moved: Vec<Relocation> = []
+    install_log(mut c, cert_req, seed.owner(), mut wave, mut moved)?
+    c.close()
+    let seal = read_seal(source.dir)?
+    let ix_size = std.sys.Fs.lstat("${source.dir}/intern.pack")?.len
+    let front = summary_table(Wave { domains: cert_req.domains, parameters: Map.new() }, 4u64)
+    std.sys.Fs.write_atomic("${source.dir}/std.front", front.view_of())?
+    let prefix = StdPrefix {
+        members: 4u32, intern_len: seal.intern_len, intern_digest: seal.intern_digest,
+        intern_size: ix_size, memo_size: seal.image.length, memo_root: seal.image.root
+    }
+    let proof = StdProof {
+        key: std_key(cert_req) ?? fail CacheFault.Invariant, tree: tree.id(), prefix, library: seal.library,
+        root: seal.image.root, hints, programs: [],
+        summaries: blood_core.digest(SUMMARY_DOMAIN, front.view_of()), summary_size: front.len()
+    }
+    std.sys.Fs.write_atomic("${source.dir}/std.proof", blood.store_v2.envelope(STD_PROOF_DOMAIN, blood_core.packed(proof)))?
+    assert source.ready()
+    source
+}
+
+priv fn seed_callees_owner(store: str, key: blood_core.ContentDigest) -> (blood.store_v2.Session, blood_core.DefId) needs { std.sys.Fs, std.sys.Process } fails { CacheFault, blood.store_v2.DiskFault, std.sys.IoError } {
+    let cuts = blood.store_v2.Cuts {}
+    blood.store_v2.initialize(store, K2_WRITER, "main", mut cuts)?
+    let owner = blood.store_v2.recover_tip(store)?
+    let g = blood.store_v2.StdGenesis.open("/callees-std-cache", key, LIBRARY_WRITER) ?? fail CacheFault.Missing
+    let draft = blood_core.DraftId { index: 0u32 }
+    let edits: Vec<blood_core.EditOp> = [
+        .CreateDef {
+            birth: .Fresh(draft)
+            name: blood_core.DefName { pkg: "app", ns: "app", label: "k" }
+            body: blood_core.DefDraft { form: [1u8], slots: [] }
+        },
+    ]
+    let .Ok(_) = owner.prepare_genesis(move g, edits)? else { fail CacheFault.Invariant }
+    let k_id = blood_core.DefId { hi: 0, lo: 0 }
+    for row in owner.current().view().definitions() {
+        if row.name.pkg == "app" && row.name.label == "k" { k_id = row.id }
+    }
+    assert k_id.lo != 0
+    (owner, k_id)
+}
+
+test "replay_std_callees replays transitive std instance callees, terminates on cycles, and matches cold bake" {
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            let key = blood_core.digest("b2.test.seed-callees", b"v1")
+            let base_target = CloseTarget { triple: "x86_64-unknown-linux-gnu" }
+            let source = seed_callees_build_proof(key, base_target.clone())?
+
+            std.sys.Fs.make_dir_all("/callees-s-cache")?
+            std.sys.Fs.make_dir_all("/callees-c-cache")?
+            let (s_owner, s_k) = seed_callees_owner("/callees-s-store", key)?
+            let (c_owner, c_k) = seed_callees_owner("/callees-c-store", key)?
+            let s_bake = member_product(s_k, .Bake)
+            let c_bake = member_product(c_k, .Bake)
+
+            let s_req = proof_question()
+            s_req.upstream = .Some(key)
+            s_req.cache_dir = "/callees-s-cache"
+            s_req.scope = .Roots([s_bake])
+            s_req.parameters.insert(close_target_key(), blood_core.packed(base_target.clone()))
+            s_req.proofs = .Some(source)
+            let s_ev = run_query(move s_owner, SeedCalleesStage {}, s_req, .ReadOnly)?
+
+            let c_req = proof_question()
+            c_req.mode = .Cold
+            c_req.upstream = .Some(key)
+            c_req.cache_dir = "/callees-c-cache"
+            c_req.scope = .Roots([c_bake])
+            c_req.parameters.insert(close_target_key(), blood_core.packed(base_target))
+            let c_ev = run_query(move c_owner, SeedCalleesStage {}, c_req, .ReadOnly)?
+
+            assert s_ev.result.issues.len() == 0 && c_ev.result.issues.len() == 0
+            assert s_ev.result.stats.std_prefix != 0
+            assert s_ev.result.stats.std_replayed == 4
+            assert c_ev.result.stats.std_prefix == 0 && c_ev.result.stats.std_replayed == 0
+            // Seeded bake restarts once for `m1.Instance`; `m2..m4` replay transitively with it.
+            assert s_ev.result.stats.rerun[phase_code(.Bake)] == 1
+            assert c_ev.result.stats.rerun[phase_code(.Bake)] == 4
+            assert resident_facet(s_ev.reader.wave, output_key(s_bake, .BakedValue)) == .Some([10u8])
+            assert resident_facet(c_ev.reader.wave, output_key(c_bake, .BakedValue)) == .Some([10u8])
+            s_ev.reader.close()
+            c_ev.reader.close()
+        }
+    }
+}
