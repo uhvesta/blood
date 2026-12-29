@@ -1,0 +1,159 @@
+/// Failure-verdict cache for `blood check` and `blood build`.
+///
+/// A broken check or build does not advance the K2 accepted head or write a `BranchGreen` seal,
+/// so an unchanged repeat would otherwise re-stage, re-ingest, and re-run the full query wave
+/// only to emit the exact same diagnostics. This cache persists the rendered `code == 1` failure
+/// keyed on every input that can affect diagnostics (checkout content digest, manifest hash,
+/// load purpose, live store fence, query domains/ban/durable/upstream/scope/coverage, compiler
+/// identity, mounted std library, host target, env knobs, command/flags, format, error limit,
+/// branch, root, and cwd). Any change to any input misses immediately and recomputes fresh.
+///
+/// `--frozen` (`read_only_store`), `--cold` / `BLOOD_QUERY_V2_COLD=1`, `BLOOD_RT_NOCACHE=1`,
+/// `BLOOD_NO_VERDICT_CACHE=1`, `BLOOD_VERIFY`, and script-source runs never read or write it.
+namespace blood.drive;
+
+priv const FAIL_CACHE_TAG: str = "blood.drive.fail-verdict.v1"
+
+@derive(Copy)
+priv struct FailCacheKey {
+    slot: blood_core.ContentDigest
+    key: blood_core.ContentDigest
+}
+
+@derive(bind.Pack)
+priv struct FailCacheEntry {
+    key: blood_core.ContentDigest
+    text: str
+    code: u8
+    doc: Option<blood.diag.HumanDoc> = Option<blood.diag.HumanDoc>.None
+    compact_text: Option<str> = Option<str>.None
+}
+
+priv fn fail_cache_dir(db: str) -> str { "$db/k2-fail-cache" }
+
+priv fn fail_cache_file(db: str, slot: blood_core.ContentDigest) -> CheckoutFile {
+    CheckoutFile {
+        path: "${fail_cache_dir(db)}/${qv2_hex(slot)}",
+        limit: blood.store_v2.MAX_FRAME + blood.store_v2.ENVELOPE_OVERHEAD,
+    }
+}
+
+/// Compute the `(slot, key)` pair for a `check` or `build` invocation, or `.None` when caching
+/// is disabled or inputs are incomplete.
+priv fn fail_cache_key(
+    disk: blood.drive_core.Disk,
+    inv: CliInvocation,
+    cmd: Command,
+    root: str,
+    lib: QueryStd,
+    identity: blood.emit.BinaryIdentity,
+    request: blood.query.QueryRequest,
+    fence: blood_core.PublishFence,
+    manifest_hash: Option<blood.Hash>,
+    purpose: blood.drive_core.LoadPurpose,
+    checkout_content: Option<blood_core.ContentDigest>,
+    has_script_source: bool,
+) -> Option<FailCacheKey> needs { std.os.Libc } {
+    if inv.db == "" || inv.read_only_store || has_script_source || !k2_cache_env_ok() {
+        return .None
+    }
+    if !(request.mode is .Incremental) || !request.ban.permits(request.ban, request.domains.check.space) {
+        return .None
+    }
+    let checkout = checkout_content ?? return .None
+    let cwd = blood.drive_core.call_cwd() ?? return .None
+    let root_key = checkout_dir_key(disk, root) ?? root
+    let slot_bytes: Vec<u8> = []
+    match cmd {
+        Command.Check { names } => {
+            bind.Pack.pack(0u8, mut slot_bytes.items)
+            bind.Pack.pack(names, mut slot_bytes.items)
+        }
+        Command.Build {
+            entry, out, target, dev, symbols, strip_blame, no_fallback, kind,
+            state_type, emit_header, emit_ir, rt_prefix, sanitizer, lto, pgo, opt,
+        } => {
+            bind.Pack.pack(1u8, mut slot_bytes.items)
+            bind.Pack.pack(entry, mut slot_bytes.items)
+            bind.Pack.pack(out, mut slot_bytes.items)
+            bind.Pack.pack(target, mut slot_bytes.items)
+            bind.Pack.pack(dev, mut slot_bytes.items)
+            bind.Pack.pack(symbols, mut slot_bytes.items)
+            bind.Pack.pack(strip_blame, mut slot_bytes.items)
+            bind.Pack.pack(no_fallback, mut slot_bytes.items)
+            bind.Pack.pack(kind, mut slot_bytes.items)
+            bind.Pack.pack(state_type, mut slot_bytes.items)
+            bind.Pack.pack(emit_header, mut slot_bytes.items)
+            bind.Pack.pack(emit_ir, mut slot_bytes.items)
+            bind.Pack.pack(rt_prefix, mut slot_bytes.items)
+            bind.Pack.pack(sanitizer, mut slot_bytes.items)
+            bind.Pack.pack(blood.drive_core.BuildKnobs { lto, pgo: pgo.clone(), opt }, mut slot_bytes.items)
+        }
+        _ => return .None
+    }
+    bind.Pack.pack(cwd, mut slot_bytes.items)
+    bind.Pack.pack(root_key, mut slot_bytes.items)
+    bind.Pack.pack(inv.branch, mut slot_bytes.items)
+    bind.Pack.pack(inv.verb, mut slot_bytes.items)
+    bind.Pack.pack(lint_cache_format(inv.format), mut slot_bytes.items)
+    bind.Pack.pack(inv.errors, mut slot_bytes.items)
+    let slot = blood_core.digest("b2.drive.fail-slot.v1", slot_bytes)
+    let raw: Vec<u8> = []
+    bind.Pack.pack(slot, mut raw.items)
+    bind.Pack.pack(checkout, mut raw.items)
+    bind.Pack.pack(manifest_hash, mut raw.items)
+    bind.Pack.pack(purpose, mut raw.items)
+    bind.Pack.pack(fence, mut raw.items)
+    bind.Pack.pack(request.domains, mut raw.items)
+    bind.Pack.pack(request.ban, mut raw.items)
+    bind.Pack.pack(request.durable, mut raw.items)
+    bind.Pack.pack(request.upstream, mut raw.items)
+    bind.Pack.pack(request.scope, mut raw.items)
+    bind.Pack.pack(blood.query.seal_coverage(request), mut raw.items)
+    bind.Pack.pack(identity.image, mut raw.items)
+    bind.Pack.pack(identity.emitter, mut raw.items)
+    bind.Pack.pack(blood.drive_core.StageId.digest(identity.stages.emit), mut raw.items)
+    bind.Pack.pack(lib.dir, mut raw.items)
+    bind.Pack.pack(lib.key, mut raw.items)
+    bind.Pack.pack(lib.catalog, mut raw.items)
+    bind.Pack.pack(lib.sources, mut raw.items)
+    bind.Pack.pack(lib.rows_digest, mut raw.items)
+    bind.Pack.pack(lib.pack_digest, mut raw.items)
+    bind.Pack.pack(blood.drive_core.host_target_triple(), mut raw.items)
+    for knob in BUILD_PRODUCT_ENV_KNOBS {
+        if knob == "SOURCE_DATE_EPOCH" || knob == "TZ" || knob == "ZERO_AR_DATE" {
+            let set: u8 = if provide { std.sys.SystemEnv } { std.sys.Env.var_bytes(knob) } is .Some(_) { 1 } else { 0 }
+            bind.Pack.pack(set, mut raw.items)
+        }
+        if knob == "CLANG_NO_DEFAULT_CONFIG" {
+            let disabled: u8 = if blood.drive_core.clang_default_config_disabled() { 1 } else { 0 }
+            bind.Pack.pack(disabled, mut raw.items)
+        }
+        bind.Pack.pack(blood.drive_core.env_text(knob), mut raw.items)
+    }
+    .Some(FailCacheKey { slot, key: blood_core.digest("blood.drive.fail-request.v1", raw) })
+}
+
+/// Replay a cached `code == 1` failure for `k`, or `.None` on any miss, corruption, or mismatch.
+priv fn fail_cache_read(db: str, k: FailCacheKey) -> Option<blood.diag.Rendered> needs { std.sys.Fs } {
+    let raw = fail_cache_file(db, k.slot).read() ?? return .None
+    let held = blood.store_v2.open_envelope<FailCacheEntry>(FAIL_CACHE_TAG, raw.view_of()) ?? return .None
+    if held.key != k.key || held.code != 1u8 { return .None }
+    .Some(blood.diag.Rendered { text: held.text, code: held.code, doc: held.doc, compact_text: held.compact_text })
+}
+
+/// Persist a `code == 1` failure for `k`. Never caches clean (`code == 0`) or internal (`code == 2`)
+/// results. A failed write is ignored and simply costs a later miss.
+priv fn fail_cache_write(db: str, k: FailCacheKey, answer: blood.diag.Rendered) needs { std.sys.Fs } {
+    if answer.code != 1u8 { return }
+    std.sys.Fs.make_dir_all(fail_cache_dir(db)) ?? return
+    let bytes = blood_core.packed(FailCacheEntry {
+        key: k.key,
+        text: answer.text.clone(),
+        code: answer.code,
+        doc: answer.doc.clone(),
+        compact_text: answer.compact_text.clone(),
+    })
+    let sealed = blood.store_v2.envelope(FAIL_CACHE_TAG, bytes.view_of())
+    let _ = fail_cache_file(db, k.slot).save(sealed)
+}
