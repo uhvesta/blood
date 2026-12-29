@@ -352,7 +352,7 @@ priv fn k2_std_close_at_fd(
 /// Resolve the bundled read-only Layer 1 runtime directory from a mounted K2 `std-store`.
 fn k2_std_dev_runtime_ref(lib: QueryStd, target: str) -> Option<blood.dev.Layer1Ref> {
     let .Some(dr) = lib.dev_runtime else { return .None }
-    if !lib.k2 || lib.dir == "" || dr.target != target || !blood.dev_x64.layer1_target_ok(dr.target) {
+    if !lib.k2 || lib.dir == "" || dr.target != target || !blood.emit.layer1_target_supported(dr.target) {
         return .None
     }
     if dr.key == blood.zero_hash() || dr.lib_digest == blood.zero_hash() || dr.exports_digest == blood.zero_hash() {

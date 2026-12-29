@@ -870,13 +870,24 @@ priv fn selection_try_dynamic_layer1(
 }
 
 priv fn selection_resolve_provider_layer1(c: DevContractMeta, host_cache: Option<str>, host_cache_access: HostCacheAccess) -> Option<(ResolvedLayer1, Layer1Index)> needs { std.os.Libc, std.sys.Fs } {
-    let l1_cache = dev_layer1_cache_dir(c.cache, host_cache, host_cache_access)
-    match dev_resolve_layer1_x64(c.std_dev_runtime, .None, .None, l1_cache, c.clang, c.target, c.emitter, c.jobs, host_cache_access) {
-        .Some(l1) => {
-            let idx = layer1_index(l1.manifest)
-            .Some((l1, idx))
+    match c.backend {
+        .X64 => {
+            let l1_cache = dev_layer1_cache_dir(c.cache, host_cache, host_cache_access)
+            match dev_resolve_layer1_x64(c.std_dev_runtime, .None, .None, l1_cache, c.clang, c.target, c.emitter, c.jobs, host_cache_access) {
+                .Some(l1) => {
+                    let idx = layer1_index(l1.manifest)
+                    .Some((l1, idx))
+                }
+                .None => .None
+            }
         }
-        .None => .None
+        .Arm64 => match dev_resolve_layer1_arm64(c.std_dev_runtime, c.target, host_cache_access) {
+            .Some(l1) => {
+                let idx = layer1_index(l1.manifest)
+                .Some((l1, idx))
+            }
+            .None => .None
+        }
     }
 }
 
@@ -1125,6 +1136,26 @@ priv fn selection_publish_arm64_provider(
     published
 }
 
+/// Whether a dev/test selection is eligible to reuse a precompiled Layer 1 `std` runtime.
+/// - Linux x64: single-root `.Dev` builds without extra native package args/deps.
+/// - macOS Arm64: `.Dev` and `.Test` (both single and `.Batch`) when a verified `std_dev_runtime`
+///   is supplied (falls back cleanly to `false` when `.None`, e.g. `BLOOD_STD_STORE=0`) and
+///   without extra native package args/deps.
+pub fn dev_layer1_eligible(
+    backend: DevBackend,
+    is_single: bool,
+    purpose: blood.drive_core.EmitPurpose,
+    has_pkg_args: bool,
+    has_pkg_deps: bool,
+    has_std_dev_runtime: bool,
+) -> bool {
+    if has_pkg_args || has_pkg_deps { return false }
+    match backend {
+        .X64 => is_single && purpose is .Dev
+        .Arm64 => has_std_dev_runtime && (purpose is .Dev || purpose is .Test)
+    }
+}
+
 priv struct SelectionDeclinePin {
     priv cc: Option<DevDeclineCc> = .None
     priv layer1_ref: bool = false
@@ -1158,9 +1189,13 @@ priv fn selection_cold(
             return published
         }
     }
-    let layer1_eligible = c.backend is .X64 && c.is_single && c.purpose is .Dev && package.args.len() == 0u64 && package.dependencies.len() == 0u64
+    let layer1_eligible = dev_layer1_eligible(
+        c.backend, c.is_single, c.purpose,
+        package.args.len() != 0u64, package.dependencies.len() != 0u64,
+        c.std_dev_runtime is .Some(_),
+    )
     // Direct dynamic PIE fast path against a verified Layer 1 runtime (zero clang/lld/worker).
-    let fast_l1: Option<(ResolvedLayer1, Layer1Index)> = if layer1_eligible && path != "" { selection_load_fast_layer1(c, host_cache_access) } else { .None }
+    let fast_l1: Option<(ResolvedLayer1, Layer1Index)> = if c.backend is .X64 && layer1_eligible && path != "" { selection_load_fast_layer1(c, host_cache_access) } else { .None }
     let dyn_reused: Option<SelectionDynamicReused> = .None
     let fast_l1: Option<(ResolvedLayer1, Layer1Index)> = match move fast_l1 {
         .Some((l1, l1_idx)) => match selection_try_dynamic_layer1(

@@ -1313,7 +1313,7 @@ priv fn dev_project_checked_with(
         .None => .None
     }
     let lower = std.rt.monotonic_ns()
-    let has_layer1 = x64 && layer1 is .Some
+    let has_layer1 = layer1 is .Some
     let units = dev_partition_with(mut checked, ctx, mut inp, sources, move selection, has_layer1)?
     if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     let native = std.rt.monotonic_ns()

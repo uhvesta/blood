@@ -124,7 +124,10 @@ priv fn mach_header(m: Mach, imports: Imports) -> std.bytes.Bytes fails { blood.
     b.push_u32_le(binfmt.CPU_TYPE_ARM64)
     b.push_u32_le(0)
     b.push_u32_le(binfmt.MH_EXECUTE)
-    b.push_u32_le(if imports.rpath == "" { 14 } else { 16 })
+    let ncmds: u32 = 14u32
+        + (if imports.rpath != "" { 2u32 } else { 0u32 })
+        + (if imports_has_layer1(imports) { 2u32 } else { 0u32 })
+    b.push_u32_le(ncmds)
     b.push_u32_le(0)
     b.push_u32_le(0x200085) // PIE | TWOLEVEL | DYLDLINK | NOUNDEFS
     b.push_u32_le(0)
@@ -174,6 +177,13 @@ priv fn mach_header(m: Mach, imports: Imports) -> std.bytes.Bytes fails { blood.
         lc(mut b, 0x8000001c, size.to_u32())
         b.push_u32_le(12)
         fixed(mut b, imports.rpath, size - 12)
+    }
+    if imports_has_layer1(imports) {
+        load_dylib(mut b, "@rpath/${imports.layer1_lib}")
+        let size = round_up(12 + imports.layer1_rpath.len() + 1, 8)
+        lc(mut b, 0x8000001c, size.to_u32())
+        b.push_u32_le(12)
+        fixed(mut b, imports.layer1_rpath, size - 12)
     }
     link_command(mut b, binfmt.LC_CODE_SIGNATURE, m.limit, signature_size(m.limit))
     if round_up(b.len(), 16) != stubs { fail invalid("inconsistent load command size") }

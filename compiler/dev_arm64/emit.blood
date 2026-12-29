@@ -71,6 +71,17 @@ priv fn external_name(symbol: str) -> str fails { blood.dev.BackendFault } {
 }
 
 priv fn object_imports(objects: Vec<compiler.ObjImage>, functions: Map<str, Symbol>, provider: Provisioned) -> Imports fails { blood.dev.BackendFault } {
+    object_imports_with_layer1(objects, functions, provider, Set.new<str>(), "", "")?
+}
+
+priv fn object_imports_with_layer1(
+    objects: Vec<compiler.ObjImage>,
+    functions: Map<str, Symbol>,
+    provider: Provisioned,
+    layer1_exports: Set<str>,
+    layer1_rpath: str,
+    layer1_lib: str,
+) -> Imports fails { blood.dev.BackendFault } {
     let names: Vec<Import> = Vec.with_capacity(provider.exports.len() + 4)
     let rt_exports = Set.with_capacity<str>(provider.exports.len())
     for name in provider.exports {
@@ -78,18 +89,24 @@ priv fn object_imports(objects: Vec<compiler.ObjImage>, functions: Map<str, Symb
         let _ = rt_exports.insert_str_view(name)
     }
     for name in ["memcpy", "memmove", "memset", "memcmp"] { names.push(Import { provider: .System, name: name.clone() }) }
+    let has_l1 = layer1_rpath != "" && layer1_lib != ""
     let seen = Set.new<str>()
     for obj in objects {
         for site in obj.relocs {
             if functions.contains(site.symbol) || seen.contains(site.symbol) { continue }
             let name = external_name(site.symbol)?
             if !name.starts_with("blood_dev_") && !rt_exports.contains(name) {
-                names.push(Import { provider: .System, name })
+                let target_provider: Provider = if has_l1 && layer1_exports.contains(name) {
+                    .Layer1
+                } else {
+                    .System
+                }
+                names.push(Import { provider: target_provider, name })
             }
             let _ = seen.insert_str_view(site.symbol)
         }
     }
-    import_plan(names, provider.dir)?
+    import_plan_with_layer1(names, provider.dir, layer1_rpath, layer1_lib)?
 }
 
 /// Size of one `adrp x16, target@PAGE; add x16, x16, #lo12; br x16` range-extension veneer.
@@ -115,6 +132,7 @@ priv fn reloc_target(
                 import_stub(imports, .Runtime, name)?
             } else {
                 (try import_stub(imports, .Runtime, name)).ok()
+                    ?? (try import_stub(imports, .Layer1, name)).ok()
                     ?? import_stub(imports, .System, name)?
             }
         }

@@ -116,3 +116,47 @@ test "mach_layout, import_plan and function_rows reject invalid ranges, names an
     assert (try function_rows(m, "_overflow", sym, mut space)) is .Err(.LayoutOverflow(_))
     assert space.names == m.limit - 4
 }
+
+test "import_plan_with_layer1 and mach_header emit third LC_LOAD_DYLIB and resolve Layer1 stubs" {
+    let rt_dir = "/tmp/blood_rt_provider"
+    let l1_dir = "/tmp/blood_l1_std"
+    let l1_lib = "libblood_std_dev.dylib"
+    let sys = Import { provider: .System, name: "puts" }
+    let rt = Import { provider: .Runtime, name: "blood_dev_rt_init" }
+    let l1 = Import { provider: .Layer1, name: "std_io_write" }
+    let imports = import_plan_with_layer1([l1.clone(), rt.clone(), sys.clone(), l1.clone()], rt_dir, l1_dir, l1_lib)?
+    assert imports == import_plan_with_layer1([sys.clone(), rt.clone(), l1.clone()], rt_dir, l1_dir, l1_lib)?
+    assert imports.rpath == rt_dir
+    assert imports.layer1_rpath == l1_dir
+    assert imports.layer1_lib == l1_lib
+    assert library_ordinal(.System) == 1u32
+    assert library_ordinal(.Runtime) == 2u32
+    assert library_ordinal(.Layer1) == 3u32
+
+    // Verify Mach-O header and chained fixup ordinals include all three providers.
+    let m = mach_layout(imports, rodata_start(imports), 4096, 16, 0)?
+    let header = mach_header(m, imports)?
+    assert header.len() <= stub_start(imports)
+    // ncmds = 14 base + 2 (Runtime dylib + rpath) + 2 (Layer1 dylib + rpath) = 18
+    assert header.get_u32_le(16) == 18u32
+    let img = std.bytes.Bytes.zeroed(m.size)
+    img.copy_from_slice(0, header.view_of(), 0, header.len())
+    chained_imports(mut img, m, imports)
+    let binds = m.link + bind_start((m.data - m.got) / VM_PAGE)
+    for i in 0..imports.names.len() {
+        let bind = img.get_u32_le(binds + 4 * i)
+        assert (bind & 255u32) == library_ordinal(imports.names[i].provider)
+    }
+
+    // reloc_target resolves Layer1 symbols to their Layer1 import stub.
+    let l1_stub = import_stub(imports, .Layer1, "std_io_write")?
+    let site = compiler.RelocSite { section: .Text, at: 0u64, symbol: "_std_io_write", kind: .Branch26, addend: 0i64 }
+    assert reloc_target(site, 4u64, Map.new<str, Symbol>(), imports)? == l1_stub
+
+    // Validation rejects partial or malformed Layer1 specs.
+    assert (try import_plan_with_layer1([l1.clone()], rt_dir, "", "")) is .Err(.InvalidIr(_))
+    assert (try import_plan_with_layer1([l1.clone()], "", l1_dir, l1_lib)) is .Err(.InvalidIr(_))
+    assert (try import_plan_with_layer1([], rt_dir, l1_dir, "")) is .Err(.InvalidIr(_))
+    assert (try import_plan_with_layer1([], rt_dir, "", l1_lib)) is .Err(.InvalidIr(_))
+    assert (try import_plan_with_layer1([], rt_dir, l1_dir, "libblood_std_dev.so")) is .Err(.InvalidIr(_))
+}

@@ -24,6 +24,8 @@ struct JitArena {
     base: u64
     system: u64
     runtime: u64
+    layer1: u64 = 0u64
+    layer1_path: str = ""
     root: str
     digest: str = ""
     main: u64 = 0
@@ -57,8 +59,9 @@ priv fn shrink_zero_and_flush(installed_size: u64, m: Mach) -> (u64, u64) {
     (zero_tail, flush_len)
 }
 
-fn release_arena(base: u64, system: u64, runtime: u64) {
+fn release_arena(base: u64, system: u64, runtime: u64, layer1: u64 = 0u64) {
     if std.os.target_os() != 1u8 { return }
+    if layer1 != 0 { let _ = blood.dev.posix_dlclose(layer1) }
     if runtime != 0 { let _ = blood.dev.posix_dlclose(runtime) }
     if system != 0 { let _ = blood.dev.posix_dlclose(system) }
     if base != 0 { let _ = blood.dev.posix_unmap(base, JIT_SIZE) }
@@ -96,7 +99,7 @@ priv fn open_arena(root: str) -> JitArena needs { std.os.Libc, std.sys.Fs } fail
 }
 
 priv fn close_arena(arena: JitArena) {
-    release_arena(arena.base, arena.system, arena.runtime)
+    release_arena(arena.base, arena.system, arena.runtime, arena.layer1)
 }
 
 priv fn install_image(mut arena: JitArena, image: JitImage) needs { std.sys.Fs } fails { blood.dev.BackendFault } {
@@ -111,9 +114,23 @@ priv fn install_image(mut arena: JitArena, image: JitImage) needs { std.sys.Fs }
     if b.len() != m.size || std.enc.hex_32(std.hash.blake3(b.view_of())) != image.digest {
         fail io_fault("test image changed before installation")
     }
+    if imports_has_layer1(image.imports) {
+        let want_l1 = "${image.imports.layer1_rpath}/${image.imports.layer1_lib}"
+        if arena.layer1 == 0 || arena.layer1_path != want_l1 {
+            if arena.layer1 != 0 {
+                let _ = blood.dev.posix_dlclose(arena.layer1)
+                arena.layer1 = 0u64
+                arena.layer1_path = ""
+            }
+            let h = blood.dev.posix_dlopen(want_l1, blood.dev.MAC_RTLD_NOW_LOCAL)
+            if h == 0 { fail io_fault("load layer1 library $want_l1") }
+            arena.layer1 = h
+            arena.layer1_path = want_l1
+        }
+    }
     for i in 0..image.imports.names.len() {
         let item = image.imports.names[i]
-        let handle = match item.provider { .System => arena.system, .Runtime => arena.runtime }
+        let handle = match item.provider { .System => arena.system, .Runtime => arena.runtime, .Layer1 => arena.layer1 }
         let address = blood.dev.posix_dlsym(handle, item.name)
         if address == 0 { fail io_fault("unresolved test import ${item.name}") }
         b.put_u64_le(m.got + 8 * i, address)
