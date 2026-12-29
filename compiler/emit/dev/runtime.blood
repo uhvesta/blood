@@ -291,11 +291,12 @@ priv fn dev_provider_pre_ir_key(
         dev_pre_ir_hash_unit_env(mut key, mut buf, ctx.env, u.id, mut seen_units)
         for r in u.refs {
             match r {
-                .Some(.Unit { id }) => dev_pre_ir_hash_unit_env(mut key, mut buf, ctx.env, id, mut seen_units)
-                .Some(.Const { id }) => if seen_consts.insert(id) {
-                    dev_pre_ir_pack(mut key, mut buf, id)
-                    dev_pre_ir_pack(mut key, mut buf, ctx.env.const_by_id.get_cloned(id))
-                    dev_pre_ir_pack(mut key, mut buf, ctx.env.label_by_id.get_cloned(id))
+                .Some(.Unit { id }) => {
+                    dev_pre_ir_hash_unit_env(mut key, mut buf, ctx.env, id, mut seen_units)
+                    if seen_consts.insert(id) {
+                        dev_pre_ir_pack(mut key, mut buf, id)
+                        dev_pre_ir_pack(mut key, mut buf, ctx.env.const_by_id.get_cloned(id))
+                    }
                 }
                 .Some(.Layout { id }) => if seen_layouts.insert(id) {
                     dev_pre_ir_pack(mut key, mut buf, id)
