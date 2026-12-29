@@ -379,33 +379,39 @@ priv fn finalize_release(mut cs: QuerySession, fence: ReleaseFence, move evidenc
 
 priv fn drop_wave_facets(mut cs: QuerySession, drop_dev_input: bool, drain_instances: bool) {
     if cs.released is .Some(_) || cs.retain_evidence { return }
-    let old = std.mem.replace<Map<blood_core.Product, Vec<blood_core.Output>>>(mut cs.reader.wave.computed, Map.new())
-    let kept = Map.with_capacity<blood_core.Product, Vec<blood_core.Output>>(old.len() / 2u64)
-    let keys = old.keys()
-    for p in keys {
-        if !(p.phase is .Contract | .Bake | .Instance | .Unit | .CountedUnit | .Link) { continue }
-        let .Some(rows) = old.remove(p) else { continue }
-        if drop_dev_input && p.phase is .Unit | .CountedUnit {
-            let slim: Vec<blood_core.Output> = Vec.with_capacity(rows.len())
-            for out in move rows {
-                if !(out.facet is .DevInput) { slim.push(move out) }
+    // When `cache.parent` is present (warm replay), `open_for_close` may call `replay_task`
+    // to lazily verify cached `.Instance`/`.Contract` memos against `wave.computed`, `wave.memo`,
+    // `wave.obs`, and `wave.produced`/`invalidated`/`verified_clean`; preserve those on warm
+    // sessions and still clear pure evaluation scratch.
+    if !(cs.reader.cache.parent is .Some(_)) {
+        let old = std.mem.replace<Map<blood_core.Product, Vec<blood_core.Output>>>(mut cs.reader.wave.computed, Map.new())
+        let kept = Map.with_capacity<blood_core.Product, Vec<blood_core.Output>>(old.len() / 2u64)
+        let keys = old.keys()
+        for p in keys {
+            if !(p.phase is .Contract | .Bake | .Instance | .Unit | .CountedUnit | .Link) { continue }
+            let .Some(rows) = old.remove(p) else { continue }
+            if drop_dev_input && p.phase is .Unit | .CountedUnit {
+                let slim: Vec<blood_core.Output> = Vec.with_capacity(rows.len())
+                for out in move rows {
+                    if !(out.facet is .DevInput) { slim.push(move out) }
+                }
+                kept.insert(p, move slim)
+            } else {
+                kept.insert(p, move rows)
             }
-            kept.insert(p, move slim)
-        } else {
-            kept.insert(p, move rows)
         }
+        cs.reader.wave.computed = move kept
+        cs.reader.wave.obs = ObsTables {}
+        cs.reader.wave.memo = FrontMemo {}
+        cs.reader.wave.affected = Set.new()
+        cs.reader.wave.produced = Set.new()
+        cs.reader.wave.invalidated = Set.new()
+        cs.reader.wave.verified_clean = Set.new()
     }
-    cs.reader.wave.computed = move kept
-    cs.reader.wave.obs = ObsTables {}
     cs.reader.wave.shared_front = SharedFrontCache {}
     cs.reader.wave.decoded_programs = DecodedProgramStore {}
     cs.reader.wave.programs = []
     cs.reader.wave.pending_programs = []
-    cs.reader.wave.memo = FrontMemo {}
-    cs.reader.wave.affected = Set.new()
-    cs.reader.wave.produced = Set.new()
-    cs.reader.wave.invalidated = Set.new()
-    cs.reader.wave.verified_clean = Set.new()
     cs.reader.wave.ranks = Map.new()
     cs.reader.wave.held.clear()
     cs.reader.wave.planner = PlannerTrace {}
