@@ -137,3 +137,26 @@ test "env_value_disabled matches trimmed lowercase 0, off, and none only" {
         assert !env_value_disabled(raw)
     }
 }
+
+test "libllvm_jobs_for caps default workers in efficient mode and honors explicit BLOOD_JOBS" {
+    let ram64 = Option<u64>.Some(64u64)
+    let ram2 = Option<u64>.Some(2u64)
+    assert libllvm_jobs_for(Option<u64>.None, 16u64, ram64, 1u64, false) == 16u64
+    assert libllvm_jobs_for(Option<u64>.None, 16u64, ram64, 1u64, true) == EFFICIENT_MAX_JOBS
+    assert libllvm_jobs_for(Option<u64>.None, 16u64, ram2, 1u64, true) == 2u64
+    assert libllvm_jobs_for(Option<u64>.Some(12u64), 16u64, ram64, 1u64, true) == 12u64
+    assert libllvm_jobs_for(Option<u64>.Some(0u64), 16u64, ram64, 1u64, true) == EFFICIENT_MAX_JOBS
+    provide { std.os.Libc } {
+        let saved_j = provide { std.sys.SystemEnv } { std.sys.Env.var("BLOOD_JOBS") } ?? ""
+        let saved_e = provide { std.sys.SystemEnv } { std.sys.Env.var("BLOOD_EFFICIENT") } ?? ""
+        defer {
+            host_setenv("BLOOD_JOBS", saved_j)
+            host_setenv("BLOOD_EFFICIENT", saved_e)
+        }
+        host_setenv("BLOOD_JOBS", "")
+        host_setenv("BLOOD_EFFICIENT", "1")
+        assert libllvm_jobs(1u64) <= EFFICIENT_MAX_JOBS
+        host_setenv("BLOOD_JOBS", "9")
+        assert libllvm_jobs(1u64) == 9u64
+    }
+}
