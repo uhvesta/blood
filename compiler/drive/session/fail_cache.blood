@@ -96,7 +96,8 @@ priv fn fail_cache_key(
     bind.Pack.pack(inv.branch, mut slot_bytes.items)
     bind.Pack.pack(inv.verb, mut slot_bytes.items)
     bind.Pack.pack(lint_cache_format(inv.format), mut slot_bytes.items)
-    bind.Pack.pack(inv.errors, mut slot_bytes.items)
+    let err_limit: u8 = match inv.errors { .Default => 0u8, .All => 1u8 }
+    bind.Pack.pack(err_limit, mut slot_bytes.items)
     let slot = blood_core.digest("b2.drive.fail-slot.v1", slot_bytes)
     let raw: Vec<u8> = []
     bind.Pack.pack(slot, mut raw.items)
