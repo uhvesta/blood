@@ -4489,3 +4489,27 @@ test "sg_member_readers_from_preps omits non-self-reading members and preserves 
         assert blood_core.packed(s1[i].facts) == blood_core.packed(s2[i].facts)
     }
 }
+
+test "solve_scc_sigs_with_options: keep_held false reuses Ready and PreSeed bases in solve and close across width 1 and 4" {
+    let src = "struct Node { x: i64, y: i64, kids: std.Vec<Node> }\nfn next_stub(mut n: Node, s: Node) -> i64 { s.y }\nfn run_cb(job: || -> ()) {}\n"
+    src = "${src}fn r0(mut n: Node, s: Node) -> i64 { let a = next_stub(mut n, s)\n let b = next_stub(mut n, s)\n a + b }\n"
+    src = "${src}fn r1(mut n: Node, s: Node) -> i64 { run_cb(|| { () }); next_stub(mut n, s) }\n"
+    src = "${src}fn r2(mut n: Node, s: Node) -> i64 { next_stub(mut n, s) }\n"
+    src = "${src}fn r3(mut n: Node, s: Node) -> i64 { run_cb(|| { () }); let a = next_stub(mut n, s)\n next_stub(mut n, s) + a }\n"
+    let names: Vec<str> = [".r0", ".r1", ".r2", ".r3"]
+    let ring = sw_ring_inputs(src, names)?
+    let n = ring.len()
+    assert n == 4u64
+    let preps: Vec<SgMemberPrep> = [sg_build_member_prep(ring[i], ring[i].cfg, i, n) for i: u64 in 0..n]
+    assert preps[0].cache_full && !preps[1].cache_full && preps[2].cache_full && !preps[3].cache_full
+    let held1 = solve_scc_sigs_with_options(ring.clone(), 1u64, SCC_GS_FALLBACK_ROUND, true)?
+    let drop1 = solve_scc_sigs_with_options(ring.clone(), 1u64, SCC_GS_FALLBACK_ROUND, false)?
+    let drop4 = solve_scc_sigs_with_options(ring, 4u64, SCC_GS_FALLBACK_ROUND, false)?
+    assert held1.len() == n && drop1.len() == n && drop4.len() == n
+    for k in 0..n {
+        assert held1[k].facts.sig.hash.eq(drop1[k].facts.sig.hash)
+        assert held1[k].facts.sig.hash.eq(drop4[k].facts.sig.hash)
+        assert blood_core.packed(held1[k].facts) == blood_core.packed(drop1[k].facts)
+        assert blood_core.packed(held1[k].facts) == blood_core.packed(drop4[k].facts)
+    }
+}
