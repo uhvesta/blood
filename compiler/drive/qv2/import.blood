@@ -1483,24 +1483,24 @@ priv fn qv2_semantic_draft(d: ImportDecl, move sealed: blood.ingest.SealedDraft,
 /// Only a logical batch may leave it; a refused claim leaves the branch untouched. `packages`
 /// names the manifest each binder `PackageId` belongs to, and `registry` collects the logical
 /// declarations the host resolves roots against (`qv2_host_roots`, `qv2_runtime`).
-pub fn import_query_edits(mut owner: blood.store_v2.Session, lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, continuity: Vec<Continuity>, workers: u64, packages: Map<blood.PackageId, str>, mut registry: Vec<V2Decl>, mut sites: ImportSites, test_paths: Set<str> = Set.new()) -> Vec<blood_core.EditOp> needs { std.sys.Fs } fails { ImportFault } {
+pub fn import_query_edits(mut owner: blood.store_v2.Session, lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, continuity: Vec<Continuity>, workers: u64, packages: Map<blood.PackageId, str>, mut registry: Vec<V2Decl>, mut sites: ImportSites, test_paths: Set<str> = Set.new(), efficient: bool = false) -> Vec<blood_core.EditOp> needs { std.sys.Fs } fails { ImportFault } {
     let off = blood.drive_core.RunProfile.off()
-    import_query_edits_profiled(mut owner, lib, delta, rule, continuity, workers, packages, mut registry, mut sites, mut off, test_paths)?
+    import_query_edits_profiled(mut owner, lib, delta, rule, continuity, workers, packages, mut registry, mut sites, mut off, test_paths, .Skim, efficient)?
 }
 
 /// Same as `import_query_edits`, charging `StageParse`..`StageImport` to `prof`.
 /// Call with an active `prof` only inside a `FallbackFullStage` span.
-priv fn import_query_edits_profiled(mut owner: blood.store_v2.Session, lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, continuity: Vec<Continuity>, workers: u64, packages: Map<blood.PackageId, str>, mut registry: Vec<V2Decl>, mut sites: ImportSites, mut prof: blood.drive_core.RunProfile, test_paths: Set<str> = Set.new(), bodies: blood.ingest.StageBodies = .Skim) -> Vec<blood_core.EditOp> needs { std.sys.Fs } fails { ImportFault } {
+priv fn import_query_edits_profiled(mut owner: blood.store_v2.Session, lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, continuity: Vec<Continuity>, workers: u64, packages: Map<blood.PackageId, str>, mut registry: Vec<V2Decl>, mut sites: ImportSites, mut prof: blood.drive_core.RunProfile, test_paths: Set<str> = Set.new(), bodies: blood.ingest.StageBodies = .Skim, efficient: bool = false) -> Vec<blood_core.EditOp> needs { std.sys.Fs } fails { ImportFault } {
     let index = blood.query.MethodIndex {}
-    import_query_batch_profiled(mut owner, lib, delta, rule, continuity, workers, packages, mut registry, mut sites, mut index, .None, mut prof, test_paths, bodies)?
+    import_query_batch_profiled(mut owner, lib, delta, rule, continuity, workers, packages, mut registry, mut sites, mut index, .None, mut prof, test_paths, bodies, efficient)?
 }
 
-fn import_query_batch(mut owner: blood.store_v2.Session, lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, continuity: Vec<Continuity>, workers: u64, packages: Map<blood.PackageId, str>, mut registry: Vec<V2Decl>, mut sites: ImportSites, mut index: blood.query.MethodIndex, move frozen: Option<blood.ingest.FrozenNames>, test_paths: Set<str> = Set.new()) -> Vec<blood_core.EditOp> needs { std.sys.Fs } fails { ImportFault } {
+fn import_query_batch(mut owner: blood.store_v2.Session, lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, continuity: Vec<Continuity>, workers: u64, packages: Map<blood.PackageId, str>, mut registry: Vec<V2Decl>, mut sites: ImportSites, mut index: blood.query.MethodIndex, move frozen: Option<blood.ingest.FrozenNames>, test_paths: Set<str> = Set.new(), efficient: bool = false) -> Vec<blood_core.EditOp> needs { std.sys.Fs } fails { ImportFault } {
     let off = blood.drive_core.RunProfile.off()
-    import_query_batch_profiled(mut owner, lib, delta, rule, continuity, workers, packages, mut registry, mut sites, mut index, move frozen, mut off, test_paths)?
+    import_query_batch_profiled(mut owner, lib, delta, rule, continuity, workers, packages, mut registry, mut sites, mut index, move frozen, mut off, test_paths, .Skim, efficient)?
 }
 
-priv fn import_query_batch_profiled(mut owner: blood.store_v2.Session, lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, continuity: Vec<Continuity>, workers: u64, packages: Map<blood.PackageId, str>, mut registry: Vec<V2Decl>, mut sites: ImportSites, mut index: blood.query.MethodIndex, move frozen: Option<blood.ingest.FrozenNames>, mut prof: blood.drive_core.RunProfile, test_paths: Set<str> = Set.new(), bodies: blood.ingest.StageBodies = .Skim) -> Vec<blood_core.EditOp> needs { std.sys.Fs } fails { ImportFault } {
+priv fn import_query_batch_profiled(mut owner: blood.store_v2.Session, lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, continuity: Vec<Continuity>, workers: u64, packages: Map<blood.PackageId, str>, mut registry: Vec<V2Decl>, mut sites: ImportSites, mut index: blood.query.MethodIndex, move frozen: Option<blood.ingest.FrozenNames>, mut prof: blood.drive_core.RunProfile, test_paths: Set<str> = Set.new(), bodies: blood.ingest.StageBodies = .Skim, efficient: bool = false) -> Vec<blood_core.EditOp> needs { std.sys.Fs } fails { ImportFault } {
     let pkgs = delta.pkgs.clone()
     let keep_library = frozen is .Some
     if keep_library && continuity.len() != 0 { fail ImportFault.Query(.Invalid) }
@@ -1539,8 +1539,8 @@ priv fn import_query_batch_profiled(mut owner: blood.store_v2.Session, lib: Quer
         if frozen is .Some(names) {
             // Frozen-name overlay imports run outside `FallbackFullStage` and stay unprofiled.
             let mounted = blood.ingest.NameIndex { pkgs: pkgs.clone(), frozen: move names }
-            blood.ingest.stage_mounted(delta, rule, workers, move mounted)?
-        } else { query_std_stage_profiled(lib, delta, rule, workers, mut prof, .Skip, bodies)? }
+            blood.ingest.stage_mounted(delta, rule, workers, move mounted, .Skip, efficient)?
+        } else { query_std_stage_profiled(lib, delta, rule, workers, mut prof, .Skip, bodies, efficient)? }
     } catch {
         blood.drive_core.Corrupt { .. } => fail ImportFault.Query(.Invalid)
         blood.Unsupported { .. } => fail ImportFault.Query(.Unavailable)

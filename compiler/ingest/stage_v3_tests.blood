@@ -4395,3 +4395,10 @@ test "faulted WhenClean keeps projections, restage tables, move conflicts, and s
     assert sy_cand.faults.len() == 2
     assert sy_cand.faults.any({ f => f.path == "src/a.blood" && f.diags.any({ d => d.code is blood.Code.DeriveAttr }) })
 }
+
+test "stage_v3: sv3_keep_surfs_limit caps parallel M1 surface retention in efficient mode" {
+    assert sv3_keep_surfs_limit(1, false) == SV3_KEEP_SURF_MAX_BYTES
+    assert sv3_keep_surfs_limit(4, false) == SV3_KEEP_SURF_PAR_MAX_BYTES
+    assert sv3_keep_surfs_limit(1, true) == SV3_KEEP_SURF_MAX_BYTES
+    assert sv3_keep_surfs_limit(4, true) == SV3_KEEP_SURF_MAX_BYTES
+}

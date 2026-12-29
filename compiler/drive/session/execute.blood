@@ -1286,7 +1286,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
         sites = ImportSites {}
         let options = CheckoutImport {
             workers, rule, retry: qv2_check_retry(disk, root, cmd, policy), errors: inv.errors,
-            format: inv.format, bodies: fallback_bodies,
+            format: inv.format, bodies: fallback_bodies, efficient: blood.drive_core.efficient_mode(),
         }
         let result = try { qv2_import_checkout(mut owner, lib, mut program, mut capture, mut decls, mut sites, options, mut prof)? }
         catch { fault => {
@@ -1749,6 +1749,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
     // partial edit may still need other files from the same observation.
     decls = []
     capture.delta.ops = []
+    if blood.query.release_should_trim(std.perf.rss_bytes()) { let _ = std.rt.trim_heap() }
     let select_ns = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
     let pending = PendingCatalog {}
     let pending_lock: Option<std.os.Fd> = .None

@@ -368,17 +368,17 @@ priv fn query_std_collision_faults(
 /// The returned `Candidate` uses `RestageTables.Skip`: `Candidate.diff` is empty, and
 /// `Candidate.index` omits partial-restage tables and cannot be fed back into `stage_mounted`
 /// or `stage_profiled`.
-fn QueryStd.stage(lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, workers: u64, meta: blood.ingest.StageMeta = .Skip) -> blood.ingest.Candidate fails { blood.drive_core.Corrupt, blood.Unsupported } {
+fn QueryStd.stage(lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, workers: u64, meta: blood.ingest.StageMeta = .Skip, efficient: bool = false) -> blood.ingest.Candidate fails { blood.drive_core.Corrupt, blood.Unsupported } {
     let off = blood.drive_core.RunProfile.off()
-    query_std_stage_profiled(lib, delta, rule, workers, mut off, meta)?
+    query_std_stage_profiled(lib, delta, rule, workers, mut off, meta, .Skim, efficient)?
 }
 
 /// Same as `QueryStd.stage`, forwarding `prof` to `blood.ingest.stage_profiled`.
-priv fn query_std_stage_profiled(lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, workers: u64, mut prof: blood.drive_core.RunProfile, meta: blood.ingest.StageMeta = .Skip, bodies: blood.ingest.StageBodies = .Skim) -> blood.ingest.Candidate fails { blood.drive_core.Corrupt, blood.Unsupported } {
+priv fn query_std_stage_profiled(lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, workers: u64, mut prof: blood.drive_core.RunProfile, meta: blood.ingest.StageMeta = .Skip, bodies: blood.ingest.StageBodies = .Skim, efficient: bool = false) -> blood.ingest.Candidate fails { blood.drive_core.Corrupt, blood.Unsupported } {
     // A library with paths and no rows never stages alone: its declarations would
     // vanish from the batch. Only an absent library may project from the delta.
     if lib.paths.len() != 0 && lib.files is .None { fail blood.drive_core.Corrupt { what: "the standard-library rows are not mounted", at: 0 } }
-    let .Some(files) = lib.files else { return blood.ingest.stage_profiled(delta, rule, workers, .None, mut prof, meta, .Skip, bodies)? }
+    let .Some(files) = lib.files else { return blood.ingest.stage_profiled(delta, rule, workers, .None, mut prof, meta, .Skip, bodies, efficient)? }
     let names = blood.ingest.NameIndex.empty()
     names.pkgs = delta.pkgs.clone()
     for f in files {
@@ -395,7 +395,7 @@ priv fn query_std_stage_profiled(lib: QueryStd, delta: blood.ingest.IngestDelta,
             }
         }
     }
-    let cand = blood.ingest.stage_profiled(delta, rule, workers, .Some(move names), mut prof, meta, .Skip, bodies)?
+    let cand = blood.ingest.stage_profiled(delta, rule, workers, .Some(move names), mut prof, meta, .Skip, bodies, efficient)?
     // Projection-only callers (`blood rewrite`) read `cand.index` and check `first_collision`
     // directly, so skip cloning mounted `std` store records and moves into `cand`.
     if meta is .Projection || cand.faults.len() != 0 { return cand }
