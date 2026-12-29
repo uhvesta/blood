@@ -113,8 +113,12 @@ priv fn dev_checked_closure(prog: blood.query.ClosedBundle, move check: DevClosu
         blood.link.RtMissing { names, .. } => return DevClosure { decline: "missing runtime: ${std.text.join(names, ", ")}" }
         blood.Unsupported { rule, .. } => return DevClosure { decline: "link rule $rule" }
     }
-    let m = linked.wire.module
-    if linked.frames.len() != units.len() || m.functions.len() != units.len() { fail EmitFault.BodyGap { item: "dev", reason: "incomplete function frames" } }
+    units = []
+    consts = []
+    rt = []
+    let blood.link.LinkedBir { wire, frames, .. } = move linked
+    let m = move wire.module
+    if frames.len() != prog.units.len() || m.functions.len() != prog.units.len() { fail EmitFault.BodyGap { item: "dev", reason: "incomplete function frames" } }
     let targets = Set.new<u32>()
     for row in m.functions {
         for block in row.function.blocks {
@@ -133,11 +137,12 @@ priv fn dev_checked_closure(prog: blood.query.ClosedBundle, move check: DevClosu
     // link_bir_named moves the entry to slot zero and preserves all other
     // rows in order. Ownership and the relocation frame must agree per row.
     let vbuf: Vec<u8> = []
-    for i in 0..m.functions.len() {
+    let i: u64 = 0u64
+    for row in move m.functions {
+        let f = move row.function
         let index = if i == 0 { first } else if i <= first { i - 1 } else { i }
         let unit = prog.units[index]
-        let f = m.functions[i].function
-        if linked.frames[i].len() == 0 || f.counted is .None {
+        if frames[i].len() == 0 || f.counted is .None {
             let label = check.owner.get(unit.id) ?? ""
             fail EmitFault.BodyGap { item: label, reason: "missing solved function frame" }
         }
@@ -161,15 +166,17 @@ priv fn dev_checked_closure(prog: blood.query.ClosedBundle, move check: DevClosu
             let label = check.owner.get(unit.id) ?? ""
             return DevClosure { decline: "$why: $label" }
         }
-        if in_opt { continue }
-        if std_signal_safe {
-            let _ = check.companion.insert(unit.id, DEV_SIGNAL_SAFE_GAP.clone())
-        } else if targets.contains(f.def) {
-            let _ = check.companion.insert(unit.id, "C callback target")
-        } else if unit.unit.id == unit.content {
-            let refs = emit_unit_refs_with(unit.unit, prog, const_by_hash)
-            let _ = check.verified.insert(unit.content, dev_verified_unit_digest_into(unit.id, unit.content, unit.unit.unit, unit.unit.refs, refs, mut vbuf))
+        if !in_opt {
+            if std_signal_safe {
+                let _ = check.companion.insert(unit.id, DEV_SIGNAL_SAFE_GAP.clone())
+            } else if targets.contains(f.def) {
+                let _ = check.companion.insert(unit.id, "C callback target")
+            } else if unit.unit.id == unit.content {
+                let refs = emit_unit_refs_with(unit.unit, prog, const_by_hash)
+                let _ = check.verified.insert(unit.content, dev_verified_unit_digest_into(unit.id, unit.content, unit.unit.unit, unit.unit.refs, refs, mut vbuf))
+            }
         }
+        i += 1u64
     }
     if check.simple_main {
         let rc_cache = Map.new<blood.link.UnitId, ResolvedCallee>()
@@ -528,7 +535,7 @@ priv fn dev_crossings<V>(mut plan: DevUnits, existing: Map<str, V>, extra: Set<s
 /// bodies into jobs keeps the original units available for a companion.
 priv struct DevWork { priv node: blood.query.CloseNode, priv unit: DirectFnUnit, priv owner: str, priv settled: Option<(compiler.UnitInput, bool)>, priv verify: DevVerify = .Required }
 priv struct DevPart {
-    priv images: Vec<(blood.Hash, compiler.ObjImage, u8, Vec<str>)> = []
+    priv images: Vec<(u64, blood.Hash, compiler.ObjImage, u8, Vec<str>)> = []
     priv gaps: Vec<str> = []
     priv pool: GluePool = GluePool {}
     priv reverified: u64 = 0
@@ -552,7 +559,7 @@ priv fn dev_direct_range(ctx: DirectWorkerCtx, work: Vec<DevWork>, order: Vec<u6
         if verify is .Required { out.reverified += 1 }
         let held = seen.len()
         match dev_lower_input_with(move uin, work[i].owner, process, verify, mut out.pool, mut seen, leaf_owners)? {
-            .Ok((obj, uses, inlined_syms)) => out.images.push((work[i].unit.content, obj, uses, inlined_syms))
+            .Ok((obj, uses, inlined_syms)) => out.images.push((i, work[i].unit.content, obj, uses, inlined_syms))
             .Err(gap) => {
                 // The tentative glue group of a declined unit was not
                 // committed. Never let it suppress a later definition.
@@ -675,6 +682,36 @@ priv fn dev_layer1_demoted(
     out
 }
 
+priv const DEV_DIRECT_BATCH_SIZE: u64 = 4096u64
+
+/// Split `work` into bounded batches returned in reverse order so `batches.pop()` yields
+/// each batch in forward input order, letting cleanly-lowered non-inlined `DevWork`s drop
+/// as each batch completes instead of holding all `DirectFnUnit`s and `ObjImage`s at once.
+priv fn dev_split_work_batches(move work: Vec<DevWork>, batch_size: u64) -> Vec<Vec<DevWork>> {
+    let n = work.len()
+    if n == 0u64 { return [] }
+    let cap = if batch_size == 0u64 || batch_size >= n { n } else { batch_size }
+    let num_batches = (n + cap - 1u64) / cap
+    let forward: Vec<Vec<DevWork>> = Vec.with_capacity(num_batches)
+    let cur: Vec<DevWork> = Vec.with_capacity(if n < cap { n } else { cap })
+    let remaining = n
+    for w in move work {
+        cur.push(move w)
+        remaining -= 1u64
+        if cur.len() >= cap {
+            forward.push(move cur)
+            cur = Vec.with_capacity(if remaining < cap { remaining } else { cap })
+        }
+    }
+    if cur.len() > 0u64 { forward.push(move cur) }
+    let rev: Vec<Vec<DevWork>> = Vec.with_capacity(forward.len())
+    while forward.len() > 0u64 {
+        let b = forward.pop() ?? break
+        rev.push(move b)
+    }
+    rev
+}
+
 priv fn dev_partition_with(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp: DirectEmitInput, sources: Map<blood.link.UnitId, compiler.UnitSource>, move selection: Option<Map<blood.Hash, (compiler.UnitInput, bool)>>, has_layer1: bool) -> DevUnits fails { EmitFault } {
     let (plan, demoted) = dev_partition_core(mut check, ctx, mut inp, sources, move selection, has_layer1, true)?
     for id in demoted.items_view() { let _ = check.optimized.remove(id) }
@@ -719,39 +756,52 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
         check.owner = Map.new()
         check.companion = Map.new()
     }
-    let width = (work.len() + 7) / 8
+    let total_work = work.len()
+    let width = (total_work + 7) / 8
     plan.workers = if width < inp.workers { width } else { inp.workers }
-    let leaf_pool = if !has_selection && work.len() > 1u64 { dev_build_leaf_pool(ctx, work) } else { DevLeafPool {} }
-    let parts = dev_direct_parts(ctx, work, leaf_pool, plan.workers)
-    leaf_pool = DevLeafPool {}
-    let lowered: Vec<(blood.Hash, compiler.ObjImage, u8, Vec<str>)> = Vec.with_capacity(work.len())
+    let leaf_pool = if !has_selection && total_work > 1u64 { dev_build_leaf_pool(ctx, work) } else { DevLeafPool {} }
+    let batches = dev_split_work_batches(move work, DEV_DIRECT_BATCH_SIZE)
+    let lowered: Vec<(blood.Hash, compiler.ObjImage, u8, Vec<str>)> = Vec.with_capacity(total_work)
+    let retained_work: Vec<DevWork> = []
     let any_inlined = false
-    while parts.len() != 0 {
-        let answer = parts.pop() ?? break
-        let part = match answer { .Ok(p) => p, .Err(f) => fail f }
-        plan.reverified += part.reverified
-        for reason in part.gaps { dev_add_gap(mut plan, reason) }
-        // Glue already merged for a gap-dropped unit is harmless: the pool deduplicates by symbol and the unit returns to the provider.
-        dev_merge_glue(mut plan.pool, part.pool)?
-        while part.images.len() > 0 {
-            let item = part.images.pop() ?? break
-            if item.1.symbols.len() == 0u64 {
-                dev_add_gap(mut plan, "missing unit symbol")
-                continue
+    while batches.len() != 0u64 {
+        let batch = batches.pop() ?? break
+        let batch_width = (batch.len() + 7) / 8
+        let batch_workers = if batch_width < plan.workers { batch_width } else { plan.workers }
+        let parts = dev_direct_parts(ctx, batch, leaf_pool, batch_workers)
+        let keep: Vec<bool> = Vec.filled(batch.len(), true)
+        while parts.len() != 0 {
+            let answer = parts.pop() ?? break
+            let part = match answer { .Ok(p) => p, .Err(f) => fail f }
+            plan.reverified += part.reverified
+            for reason in part.gaps { dev_add_gap(mut plan, reason) }
+            // Glue already merged for a gap-dropped unit is harmless: the pool deduplicates by symbol and the unit returns to the provider.
+            dev_merge_glue(mut plan.pool, part.pool)?
+            while part.images.len() > 0 {
+                let (bi, content, obj, uses, inlined_syms) = part.images.pop() ?? break
+                if obj.symbols.len() == 0u64 {
+                    dev_add_gap(mut plan, "missing unit symbol")
+                    continue
+                }
+                if inlined_syms.len() > 0u64 {
+                    any_inlined = true
+                } else {
+                    keep[bi] = false
+                }
+                lowered.push((content, move obj, uses, move inlined_syms))
             }
-            if item.3.len() > 0u64 { any_inlined = true }
-            lowered.push(move item)
+        }
+        // Only declined units and units with inlined-leaf dependencies can ever be restored
+        // to `inp.fn_units`; drop cleanly-lowered non-inlined `DevWork`s immediately.
+        let bi: u64 = 0u64
+        for w in move batch {
+            if keep[bi] { retained_work.push(move w) }
+            bi += 1u64
         }
     }
-    // When every work unit lowered cleanly with no inlined-leaf fixpoint to run,
-    // no unit will be restored to `inp.fn_units`, so drop `work` before building
-    // `by_name` and `plan.objects`.
+    leaf_pool = DevLeafPool {}
     let eff = provide { std.os.Libc } { blood.drive_core.efficient_mode() }
-    let dropped_work_early = !any_inlined && lowered.len() == work.len()
-    if dropped_work_early {
-        work = []
-        if eff { let _ = std.rt.trim_heap() }
-    }
+    if eff { let _ = std.rt.trim_heap() }
     let resolved_deps: Vec<Option<Vec<str>>> = if any_inlined {
         let is_macho = compiler.target_from_triple(ctx.target) is .Some(.Aarch64MacOs)
         let meta: Vec<(blood.Hash, str, Vec<str>)> = [(item.0, item.1.symbols[0].name.clone(), item.3.clone()) for item in lowered]
@@ -782,12 +832,13 @@ priv fn dev_partition_core(mut check: DevClosure, ctx: DirectWorkerCtx, mut inp:
         by_name.insert(name, obj)
     }
     // Restore provider work in input order, never completion order.
-    for w in move work {
+    let had_retained = retained_work.len() > 0u64
+    for w in move retained_work {
         let memo = w.unit.content
         if !plan.direct.contains(memo) { inp.fn_units.insert(w.node, w.unit) }
     }
     resolved_deps = []
-    if !dropped_work_early && eff { let _ = std.rt.trim_heap() }
+    if had_retained && eff { let _ = std.rt.trim_heap() }
     plan.objects.reserve(by_name.len())
     for name in compiler.sorted_text(by_name.keys_view()) {
         let obj = by_name.remove(name) ?? fail EmitFault.BodyGap { item: name.clone(), reason: "missing object" }
