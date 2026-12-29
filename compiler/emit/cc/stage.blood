@@ -230,7 +230,7 @@ priv fn emit_stage_jobs(
 /// [[libllvm_tile_weight]] via [[libllvm_lpt_order]], so callers do not pre-sort by raw IR size.
 /// Each job carries the optimization level its shard earns, so a data or all-cold shard never
 /// pays for the plan's level.
-priv fn emit_libllvm_objs(plan: EmitPlan, cc: CcIdentity, jobs: Vec<CcJob>) -> Vec<LlvmEmitResult> needs { std.os.Libc } fails { LlvmFault } {
+priv fn emit_libllvm_objs_streaming(plan: EmitPlan, cc: CcIdentity, jobs: Vec<CcJob>, host_write: HostObjWrite) -> Vec<LibllvmTileOut> needs { std.os.Libc } fails { LlvmFault } {
     let l = libllvm_load()?
     let o = emit_llvm_options(cc)
     let n: u64 = jobs.len()
@@ -240,7 +240,7 @@ priv fn emit_libllvm_objs(plan: EmitPlan, cc: CcIdentity, jobs: Vec<CcJob>) -> V
         unit_indices.push(jobs[k].unit)
         levels.push(jobs[k].level)
     }
-    libllvm_compile_units_tiered(l, plan.units.view_of(), unit_indices.view_of(), levels.view_of(), o)?
+    libllvm_compile_and_write_units_tiered(l, plan.units.view_of(), jobs.view_of(), unit_indices.view_of(), levels.view_of(), o, host_write)?
 }
 
 priv fn emit_finish_stage(stage_dir: str, keep_stage: bool) needs { std.os.Libc } {
@@ -582,50 +582,48 @@ priv fn compile_objects_backed(
     }
     if in_process {
         let cc_start_ns = blood.drive_core.clock_now_ns()
-        let raw: Vec<LlvmEmitResult> = try {
-            emit_libllvm_objs(plan, cfg.cc, st.jobs)?
+        let outcomes: Vec<LibllvmTileOut> = try {
+            emit_libllvm_objs_streaming(plan, cfg.cc, st.jobs, host_write)?
         } catch {
             LlvmFault { msg } => {
                 emit_finish_stage(stage_dir, keep_stage)
                 fail EmitFault.CcFailed { at: st.jobs[0].label.clone(), exit: 1u32, stderr: msg }
             }
         }
-        // `emit_libllvm_objs` already returns results strictly in shard index order (`0..total`),
-        // never completion order, preserving `B1 == B2`.
+        // `emit_libllvm_objs_streaming` returns results strictly in shard index order (`0..total`),
+        // never completion order, preserving `B1 == B2`. Report the first compile fault before any
+        // write fault, matching the non-streaming two-pass contract.
         for j: u64 in 0..total {
-            if raw[j] is LlvmEmitResult.Err { msg } {
+            if outcomes[j] is LibllvmTileOut.CompileErr { msg } {
                 emit_finish_stage(stage_dir, keep_stage)
                 fail EmitFault.CcFailed { at: st.jobs[j].label.clone(), exit: 1u32, stderr: msg.clone() }
-            }
-        }
-        let slot_of_job: Vec<u64> = [j for j: u64 in 0..total]
-        // Write and hash every object across `PoolTasks` (each job owns a distinct `obj`), then
-        // record digests and report the first write fault strictly in shard index order.
-        let writes = try {
-            emit_write_objs_par(st.jobs, raw, slot_of_job, host_write)?
-        } catch {
-            f => {
-                emit_finish_stage(stage_dir, keep_stage)
-                fail f
             }
         }
         let obj_digests: Map<str, (u64, blood.Hash)> = Map.with_capacity(total)
         let owned: Vec<bool> = Vec.filled<bool>(total, false)
         let j: u64 = 0u64
-        for w in move writes {
-            match w {
-                .Ok(done) => {
+        for outcome in move outcomes {
+            match move outcome {
+                .Written { done, bytes_len } => {
                     if done.in_host && st.jobs[j].cached is .Some(cp) {
                         st.host_paths.insert(st.jobs[j].obj_name.clone(), cp.clone())
                     }
-                    if done.digest is .Some(dig) && raw[j] is LlvmEmitResult.Ok { bytes } {
-                        obj_digests.insert(st.jobs[j].obj_name.clone(), (bytes.len(), dig))
+                    if done.digest is .Some(dig) {
+                        obj_digests.insert(st.jobs[j].obj_name.clone(), (bytes_len, dig))
                         owned[j] = true
                     }
                 }
-                .Err(err) => {
+                .WriteErr { err } => {
                     emit_finish_stage(stage_dir, keep_stage)
                     fail err
+                }
+                .CompileErr { msg } => {
+                    emit_finish_stage(stage_dir, keep_stage)
+                    fail EmitFault.CcFailed { at: st.jobs[j].label.clone(), exit: 1u32, stderr: msg }
+                }
+                .Emit(_) => {
+                    emit_finish_stage(stage_dir, keep_stage)
+                    fail EmitFault.CcFailed { at: st.jobs[j].label.clone(), exit: 1u32, stderr: "libLLVM streaming batch returned uncollected tile" }
                 }
             }
             j += 1u64
