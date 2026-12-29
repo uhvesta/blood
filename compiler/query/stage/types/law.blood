@@ -37,8 +37,9 @@ priv fn qt_law_local<R: blood_core.Reads + FrontReads>(mut ctx: R, owner: blood_
     let key = output_key(member_product(id, .Check), .TypedCore)
     let .Some(.Ready(bytes)) = blood_core.Reads.observe(mut ctx, .Output(key))? else { return .None }
     let core = decode_answer<CheckCore>(bytes)?
-    let .Checked { cfg, ops, slot_lineages, impl_written_ops, .. } = core.types else { return .None }
-    let .Some(body) = core.law else { return .None }
+    let CheckCore { types, law, .. } = move core
+    let .Checked { cfg, ops, slot_lineages, impl_written_ops, .. } = move types else { return .None }
+    let .Some(body) = move law else { return .None }
     // A body that no longer hydrates, a graph the law walk cannot read and an unfinished
     // certificate all prove nothing; the call that owed the proof is refused by its caller.
     let d = try { blood.ingest.hydrate_slot_def(body.form, body.targets)? } catch {
@@ -73,7 +74,7 @@ priv fn qt_law_local<R: blood_core.Reads + FrontReads>(mut ctx: R, owner: blood_
             }
             ops.get(dense.to_u64()) ?? return .None
         }
-        .None => cfg.clone()
+        .None => move cfg
     }
     let local = try { blood.check.contract_checked_local_cfg(edge, d, g, closed)? } catch { blood.Unsupported { .. } => return .None }
     .Some(local)
