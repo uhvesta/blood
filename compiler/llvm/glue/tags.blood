@@ -17,7 +17,7 @@ pub fn populate_nominal_layouts(m: BirModule, mut memo: EmitMemo) {
         if memo.glue_tags.len() > 0 { memo.glue_tags.clear() }
         if memo.syms.nominal_layouts_ready { return }
         if m.structs.len() > 0 || m.enums.len() > 0 {
-            memo.syms.nominal_layouts = compute_nominal_layouts(layout_env_from_module(m))
+            memo.syms.nominal_layouts = compute_nominal_layouts_module(m)
             if memo.syms.nominal_def_labels.len() > 0 {
                 for def in memo.syms.nominal_def_labels.keys_view() {
                     if memo.syms.nominal_def_labels.get_view(def) is Option.Some(lbl)
@@ -315,7 +315,7 @@ pub fn type_glue_tag_in(m: BirModule, memo: EmitMemo, ty: u32) -> str fails { Bo
     if memo.mode is LlvmEmitMode.Unit {
         if memo.glue_tags.get_cloned(ty) is Option.Some(value) { return value }
         if unit_layouts_ready(m, memo) { return type_glue_tag_with(m, memo, memo.syms.nominal_layouts, ty)? }
-        let layouts = compute_nominal_layouts(layout_env_from_module(m))
+        let layouts = compute_nominal_layouts_module(m)
         return type_glue_tag_with(m, memo, layouts, ty)?
     }
     let empty: Map<u32, LayoutHash> = Map.new()
@@ -375,7 +375,7 @@ pub fn populate_result_enum_tags(m: BirModule, mut memo: EmitMemo) fails { BodyG
         if unit_layouts_ready(m, memo) {
             fill_result_enum_tags(m, memo, memo.syms.nominal_layouts, mut tags)?
         } else {
-            let layouts = compute_nominal_layouts(layout_env_from_module(m))
+            let layouts = compute_nominal_layouts_module(m)
             fill_result_enum_tags(m, memo, layouts, mut tags)?
         }
         memo.syms.result_enum_tags = tags
@@ -403,7 +403,7 @@ pub fn unit_glue_tags_in(m: BirModule, memo: EmitMemo, glue: Vec<u32>) -> Vec<st
             }
             return tags
         }
-        let layouts = compute_nominal_layouts(layout_env_from_module(m))
+        let layouts = compute_nominal_layouts_module(m)
         for ty in glue {
             let tag = match memo.glue_tags.get_cloned(ty) {
                 Option.Some(value) => value

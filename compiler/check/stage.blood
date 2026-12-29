@@ -264,6 +264,9 @@ pub struct CheckOut {
     priv retry: Option<(blood.Draft, blood.Sigs)> = .None
     priv failed_slots: Vec<u32> = []
     priv had_deferred: bool = false
+    priv row_pkgs: Vec<blood.PackageId> = []
+    priv row_trusts: Vec<blood.PackageTrust> = []
+    priv row_ns: Vec<Option<str>> = []
 }
 
 /// A body check paused before sealing and finishing, waiting for missing closing impls to be
@@ -330,6 +333,9 @@ priv fn check_take_retry(mode: ImplDemandMode, mut ctx: Env) -> Option<(blood.Dr
 }
 
 priv fn check_save_env(mode: ImplDemandMode, mut ctx: Env, mut out: CheckOut) {
+    out.row_pkgs = std.mem.take(mut ctx.row_pkgs)
+    out.row_trusts = std.mem.take(mut ctx.row_trusts)
+    out.row_ns = std.mem.take(mut ctx.row_ns)
     if mode is .Off {
         out.failed_slots = std.mem.take(mut ctx.sigs.slot)
     } else {
@@ -390,6 +396,9 @@ priv fn row_tail_ok(cur: u64, prev_rows: u64, add: u64, total: u64) -> bool {
 
 priv fn pause_or_finish(move p: PausedCheck, owns_methods: bool, mut out: CheckOut) -> PendingStep fails { blood.Rejected, blood.Unsupported } {
     if p.state.index.deferred_ev.len() != 0 {
+        out.row_pkgs = p.env.row_pkgs.clone()
+        out.row_trusts = p.env.row_trusts.clone()
+        out.row_ns = p.env.row_ns.clone()
         let (settled, deferred) = take_split_impl_demands(mut p.state.index)
         let back_sigs = std.mem.replace(mut p.env.sigs, blood.Sigs.empty())
         p.prev_rows = back_sigs.sig_count()
@@ -509,17 +518,51 @@ pub fn check_subject_with_sig(
     derive_sealed_trait: Option<blood.DefSubject> = .None,
     impl_demand_mode: ImplDemandMode = .Off,
 ) -> CheckSubjectOutcome {
+    check_subject_with_sig_mut_rows(
+        move d, move env, subject, own, home, path, trust, move pkg, own_pkg,
+        mut row_pkgs, mut row_trusts, own_ns, mut row_ns, visibility, move row_vis,
+        derive_target, writer_test_caps, derive_sealed_trait, impl_demand_mode,
+    )
+}
+
+/// Like `check_subject_with_sig`, borrowing `row_pkgs`, `row_trusts`, and `row_ns` via `mut`
+/// and returning them intact so callers avoid per-function clones of the signature-row tables.
+pub fn check_subject_with_sig_mut_rows(
+    move d: blood.Draft,
+    move env: blood.Sigs,
+    subject: Option<blood.Hash>,
+    own: blood.Sig,
+    home: str,
+    path: str,
+    trust: Option<blood.PackageTrust>,
+    move pkg: Option<blood.PkgMeta>,
+    own_pkg: Option<blood.PackageId>,
+    mut row_pkgs: Vec<blood.PackageId>,
+    mut row_trusts: Vec<blood.PackageTrust>,
+    own_ns: Option<str>,
+    mut row_ns: Vec<Option<str>>,
+    visibility: blood.Vis,
+    move row_vis: Vec<blood.Vis>,
+    derive_target: Option<blood.SlotPath> = .None,
+    writer_test_caps: u32 = 0,
+    derive_sealed_trait: Option<blood.DefSubject> = .None,
+    impl_demand_mode: ImplDemandMode = .Off,
+) -> CheckSubjectOutcome {
     let out = CheckOut {}
     let is_open = d.open.len() != 0
     let mode = if is_open { CheckMode.FillAndCheck } else { CheckMode.Full }
     let opts = CheckOpts {
         subject, own: own.clone(), check_const_closed: false, mode,
         home: home.clone(), path: path.clone(), trust, pkg, own_pkg,
-        row_pkgs, row_trusts, own_ns: own_ns.clone(), row_ns, visibility, row_vis,
+        row_pkgs: std.mem.take(mut row_pkgs),
+        row_trusts: std.mem.take(mut row_trusts),
+        own_ns: own_ns.clone(),
+        row_ns: std.mem.take(mut row_ns),
+        visibility, row_vis,
         derive_target: derive_target.clone(), writer_test_caps, derive_sealed_trait,
         impl_demand_mode,
     }
-    try {
+    let result = try {
         let step = check_pending_step(move d, move env, move opts, is_open, mut out)?
         check_subject_from_step(is_open, move step, mut out)?
     } catch {
@@ -527,6 +570,10 @@ pub fn check_subject_with_sig(
         blood.Unsupported { feature, site, rule } =>
             check_subject_fail(.Unsupported(blood.Unsupported { feature, site, rule }), mut out)
     }
+    row_pkgs = move out.row_pkgs
+    row_trusts = move out.row_trusts
+    row_ns = move out.row_ns
+    result
 }
 
 /// Populate `sigs.slot_index` once before checking a wide slot table when absent or mismatched in
@@ -544,6 +591,9 @@ priv fn ensure_pending_slot_index(mut sigs: blood.Sigs) {
 priv fn check_pending_step(move d: blood.Draft, move env: blood.Sigs, move opts: CheckOpts, is_open: bool, mut out: CheckOut) -> PendingStep fails { blood.Rejected, blood.Unsupported } {
     let impl_demand_mode = opts.impl_demand_mode
     if !(impl_demand_mode is .Off) && d.def.kind.owns_method_bodies() {
+        out.row_pkgs = move opts.row_pkgs
+        out.row_trusts = move opts.row_trusts
+        out.row_ns = move opts.row_ns
         fail missing(stage_root_site(d.def), blood.Construct.Malformed)
     }
     let check_const_closed = opts.check_const_closed
@@ -694,6 +744,9 @@ priv fn check_pending_finish(
         (g, clauses, closing)
     }
     out.lookups = CheckLookups { main: lookups, ops: ops.lookups, step: ops.step_lookups }
+    out.row_pkgs = std.mem.take(mut ctx.row_pkgs)
+    out.row_trusts = std.mem.take(mut ctx.row_trusts)
+    out.row_ns = std.mem.take(mut ctx.row_ns)
     (blood.Checked { def: ctx.d, cfg: g, ops: ops.cfgs, closing, bare, clauses, provides, step_cfg: ops.step_cfg, witness_rows }, ctx.sigs)
 }
 

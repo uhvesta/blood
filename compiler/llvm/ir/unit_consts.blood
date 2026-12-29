@@ -27,7 +27,7 @@ priv fn const_unit_rows_linkage(input: ConstUnitInput, owner: str, linkage: str)
     check_const_parts(input, input.types.len())?
     let target = target_from_triple(input.target) ?? fail BodyGap { reason: "unknown const unit target: ${input.target}" }
     let m = nominal_unit_module(input.types, input.structs, input.enums, 1)
-    let memo = unit_emit_memo_for(m, target, const_emit_syms(m, compute_nominal_layouts(layout_env_from_module(m))))
+    let memo = unit_emit_memo_for(m, target, const_emit_syms(m, compute_nominal_layouts_module(m)))
     const_rows_in_linkage(input, m, mut memo, owner, linkage, Option.Some(target))?
 }
 

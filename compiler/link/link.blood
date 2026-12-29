@@ -921,7 +921,7 @@ priv fn quote_bir_ref(h: blood.Hash) -> compiler.BirRef fails { compiler.BodyGap
 }
 
 priv fn nominal_layout_refs(m: compiler.BirModule, rows: u64) -> Vec<(u32, compiler.BirRef)> fails { compiler.BodyGap } {
-    let layouts = compiler.compute_nominal_layouts(compiler.layout_env_from_module(m))
+    let layouts = compiler.compute_nominal_layouts_module(m)
     let defs: Vec<u32> = [s.def for s in m.structs]
     for e in m.enums { defs.push(e.def) }
     let out: Vec<(u32, compiler.BirRef)> = []
