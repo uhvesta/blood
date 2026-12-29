@@ -4790,7 +4790,7 @@ test "canonical_cold admits seeded waves while canonical_install preserves std p
         intern_digest: blood_core.ContentDigest.zero(),
         intern_size: 16u64,
         memo_size: 16u64,
-        memo_root: blood_core.ContentDigest.zero(),
+        memo_root: Span { at: 0u64, len: 0u32, plain: 0u32, digest: blood_core.ContentDigest.zero() },
     }
     let req = cutoff_request()
     let wave = Wave { domains: req.domains, parameters: Map.new(), reconcile: true }

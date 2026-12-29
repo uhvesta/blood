@@ -406,7 +406,8 @@ test "dev_select_projection and selection_patch preserve apple_objc and round-tr
             let provider = selection_provider(link.clone())
             let sel = di_objc_selection(prod, link, target.clone(), emitter.clone(), objs_dir.clone(), tool)
             let dir = DevDirectory { provider }
-            let (_, projection) = dev_select_projection_layer1(mut cs, mut sel, cc.clone(), mut dir, 0, Option<str>.None, HostCacheAccess.ReadWrite, .None)?
+            let no_rel = DevSessionRelease {}
+            let (_, projection) = dev_select_projection_layer1(mut cs, mut sel, cc.clone(), mut dir, 0, Option<str>.None, HostCacheAccess.ReadWrite, .None, mut no_rel)?
             // Cold `dev_select_projection` routes through `.SelectionClosed` and reuses
             // `dev_checked_closure` verification without re-running `emit_direct_verify_unit`.
             assert projection.objects.len() > 0 && projection.reverified == 0
@@ -553,8 +554,9 @@ test "dev_select_projection invalidates when direct-provide @objc call flips app
         let provider = selection_provider(link)
         let sel = di_objc_selection(prod, link, target, emitter, objs_dir, tool)
         let dir = DevDirectory { provider }
+        let no_rel = DevSessionRelease {}
         let (_, proj) = try {
-            dev_select_projection_layer1(mut cs, mut sel, cc, mut dir, 0, Option<str>.None, HostCacheAccess.ReadWrite, .None)?
+            dev_select_projection_layer1(mut cs, mut sel, cc, mut dir, 0, Option<str>.None, HostCacheAccess.ReadWrite, .None, mut no_rel)?
         } catch {
             DevColdDecline { reason, .. } => {
                 fail compiler.BodyGap { reason: "step1 fallback: $reason" }
@@ -1902,7 +1904,8 @@ test "standalone x64 decline reuses prepared projection without second close or 
         let dir = DevDirectory { provider: selection_provider(link) }
         let prep = dev_prepare_selection(mut cs, mut sel, mut dir, 0)?
         let scc = x64_standalone_cc(DX_TARGET)
-        let attempt = dev_try_standalone_prepared(prep.clone(), sel.clone(), scc.clone(), Option<str>.Some { value: host_cache.clone() }, HostCacheAccess.ReadWrite, dir.clone(), 0)?
+        let prep_try = prep.clone()
+        let attempt = dev_try_standalone_prepared(mut prep_try, sel.clone(), scc.clone(), Option<str>.Some { value: host_cache.clone() }, HostCacheAccess.ReadWrite, dir.clone(), 0)?
         match move attempt {
             .Ready { .. } => assert false
             .Declined { reason, reused } => {
@@ -2142,32 +2145,35 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         // Matching Layer-1 tag yields the same projection as un-cached and unprepared cold paths.
         let dir_hit = base_dir.clone()
         let sel_hit = sel_l1.clone()
+        let no_rel_hit = DevSessionRelease {}
         let (roots_hit, proj_hit) = selection_project_cold(
             mut cs, mut sel_hit,
             SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut dir_hit,
 
             .Some(SelectionPrepared { prep: prep_l1.clone(), checked_layer1: .Some(l1_digest) }),
-            .None, .Some((l1.clone(), l1_idx.clone())),
+            .None, .Some((l1.clone(), l1_idx.clone())), mut no_rel_hit,
         )?
         let dir_miss = none_dir.clone()
         let sel_miss = sel_none.clone()
+        let no_rel_miss = DevSessionRelease {}
         let (roots_miss, proj_miss) = selection_project_cold(
             mut cs, mut sel_miss,
             SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut dir_miss,
 
             .Some(SelectionPrepared { prep: prep_none.clone(), checked_layer1: .None }),
-            .None, .Some((l1.clone(), l1_idx.clone())),
+            .None, .Some((l1.clone(), l1_idx.clone())), mut no_rel_miss,
         )?
         let dir_cold = DevDirectory { provider }
         let sel_cold = sel.clone()
+        let no_rel_cold = DevSessionRelease {}
         let (roots_cold, proj_cold) = selection_project_cold(
             mut cs, mut sel_cold,
             SelectionProjectEnv { c: contract, scc: scc, cc: real_cc, host_cache: project_cache, host_cache_access: .ReadOnly, start: 0 },
             mut dir_cold,
 
-            .None, .None, .Some((l1.clone(), l1_idx.clone())),
+            .None, .None, .Some((l1.clone(), l1_idx.clone())), mut no_rel_cold,
         )?
         assert proj_hit.reverified == 0 && proj_miss.reverified == 0 && proj_cold.reverified == 0
         assert proj_hit.objects.len() == proj_miss.objects.len() && proj_hit.objects.len() == proj_cold.objects.len()
