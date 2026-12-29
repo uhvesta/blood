@@ -8244,7 +8244,7 @@ test "K2 checkout treats explicit Batch { marks: [.Test] } files as test suites 
 
 test "k2_test_direct_host_cache_policy" {
     provide { std.os.Libc, std.sys.SystemFs } {
-        let dir = std.os.temp_dir(std.os.temp_root(), "k2-direct-hc")?
+        let dir = std.os.temp_dir(sse_tmp(), "k2-direct-hc")?
         defer { std.os.remove_all(dir) ?? () }
         let hc_dir = "$dir/objs"
         blood.drive_core.ensure_cache_dir(hc_dir)?
