@@ -1160,9 +1160,11 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
         index_ns = blood.drive_core.advance_span(mut prof, mut phase, .ReceiptRead)
     }
     let product = BuildProduct {}
+    let content_digest: Option<blood_core.ContentDigest> = if (build || image) || (cmd is .Check { .. } || cmd is .Build { .. }) {
+        checkout_content_digest(lib.key, capture.delta, capture.digests, program)
+    } else { .None }
     if (build || image) && product_ok {
-        let content = checkout_content_digest(lib.key, capture.delta, capture.digests, program)
-        if build_product_key(disk, inv, root, lib, identity, request, content) is .Some((slot, key)) {
+        if build_product_key(disk, inv, root, lib, identity, request, content_digest) is .Some((slot, key)) {
             product.slot = .Some(slot)
             product.key = .Some(key)
         }
@@ -1174,6 +1176,19 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
             blood.drive_core.RunProfile.add_receipt_stats(mut prof, 1, 0, 0)
             blood.drive_core.advance_span(mut prof, mut phase, .Render)
             return attach_build_doc(move answer, cmd, fmt, .Unchanged)
+        }
+    }
+    let fail_key: Option<FailCacheKey> = fail_cache_key(
+        disk, inv, cmd, root, lib, identity, request, owner.owner(),
+        manifest_hash, program.purpose, content_digest, opts.script_source is .Some(_),
+    )
+    if fail_key is .Some(fk) {
+        if fail_cache_read(db, fk) is .Some(answer) {
+            if read_stats { if policy.write_cap() is .Some(wcap) { admit_save_stats(wcap, mut disk, stat_path, stat_key, stats) } }
+            qv2_record_seal_hit(mut prof)
+            blood.drive_core.RunProfile.add_receipt_stats(mut prof, 1, 0, 0)
+            blood.drive_core.advance_span(mut prof, mut phase, .Render)
+            return answer
         }
     }
     let open_ns = index_ns + blood.drive_core.advance_span(mut prof, mut phase, .Stage)
@@ -1212,6 +1227,10 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
                         enrich_migration_hints(disk, .Rejected(move faults)), owner.owner(), mut capture, request,
                         fmt, inv.errors, opts.script_source, cascade,
                     )
+                    if policy.write_cap() is .Some(wcap) {
+                        if fail_key is .Some(fk) { fail_cache_write(db, fk, out) }
+                        if read_stats { admit_save_stats(wcap, mut disk, stat_path, stat_key, stats) }
+                    }
                     return out
                 }
                 fallback_bodies = .Full
@@ -1238,8 +1257,8 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
                 if use_stats { request.checkout = .Some(digest) } else { scoped_checkout = .Some(digest) }
             }
         }
+        let content = checkout_content_digest(lib.key, capture.delta, capture.digests, program)
         if (build || image) && product_ok {
-            let content = checkout_content_digest(lib.key, capture.delta, capture.digests, program)
             if build_product_key(disk, inv, root, lib, identity, request, content) is .Some((slot, key)) {
                 product.slot = .Some(slot)
                 product.key = .Some(key)
@@ -1248,6 +1267,10 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
                 product.key = .None
             }
         }
+        fail_key = fail_cache_key(
+            disk, inv, cmd, root, lib, identity, request, owner.owner(),
+            manifest_hash, program.purpose, content, opts.script_source is .Some(_),
+        )
         fallback_ns += blood.drive_core.advance_span(mut prof, mut phase, .Stage)
     }
     if patch is .None {
@@ -1271,6 +1294,12 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
             blood.drive_core.advance_span(mut prof, mut phase, .Render)
             let fault = enrich_migration_hints(disk, move fault)
             let out = qv2_refusal_for(fault, owner.owner(), mut capture, request, fmt, inv.errors, opts.script_source)
+            if !(fault is .Query(_)) {
+                if policy.write_cap() is .Some(wcap) {
+                    if fail_key is .Some(fk) { fail_cache_write(db, fk, out) }
+                    if read_stats { admit_save_stats(wcap, mut disk, stat_path, stat_key, stats) }
+                }
+            }
             return out
         } }
         let _ = blood.drive_core.finish_span(mut prof, full_span)
@@ -1992,9 +2021,15 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
     if opts.script_source is .Some(s) { s.remap_contexts(mut contexts) }
     if fmt is .Json {
         let out = qv2_json_with_output(mut cs, records, request, contexts, [], .None, !inv.read_only_store, move evidence_members)
+        if !cs.is_clean() && policy.write_cap() is .Some(_) {
+            if fail_key is .Some(fk) { fail_cache_write(db, fk, out) }
+        }
         return out
     }
     let out = qv2_render_verdict(cs.result.issues.view_of(), fmt, verb, contexts)
+    if !cs.is_clean() && policy.write_cap() is .Some(_) {
+        if fail_key is .Some(fk) { fail_cache_write(db, fk, out) }
+    }
     out
 }
 
