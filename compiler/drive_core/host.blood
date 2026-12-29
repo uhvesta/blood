@@ -425,6 +425,9 @@ pub fn efficient_mode() -> bool needs { std.os.Libc } {
 
 /// Workers the efficient mode takes at most when `BLOOD_JOBS` is unset: each holds its own heaps.
 pub const EFFICIENT_MAX_JOBS: u64 = 4u64
+/// In-process libLLVM workers the efficient mode takes at most when `BLOOD_JOBS` is unset: each
+/// concurrent LLVM worker holds its own LLVMContext, IR module, and backend arenas.
+pub const EFFICIENT_MAX_LIBLLVM_JOBS: u64 = 2u64
 
 /// Whether `args` ask for `--efficient` before any `--`; a script's arguments are its own.
 priv fn efficient_flag(args: Vec<str>) -> bool {
@@ -469,12 +472,12 @@ pub fn query_jobs() -> u64 needs { std.os.Libc } {
 }
 
 /// Resolve in-process libLLVM worker count: honors explicit `BLOOD_JOBS=N`, else
-/// `ram_aware_jobs_default(cores, ram_gib, gib_per_worker)`, capped at `EFFICIENT_MAX_JOBS`
+/// `ram_aware_jobs_default(cores, ram_gib, gib_per_worker)`, capped at `EFFICIENT_MAX_LIBLLVM_JOBS`
 /// when `efficient` is true.
 pub fn libllvm_jobs_for(explicit: Option<u64>, cores: u64, ram_gib: Option<u64>, gib_per_worker: u64, efficient: bool) -> u64 {
     if explicit is Option.Some(n) && n > 0u64 { return n }
     let n = ram_aware_jobs_default(cores, ram_gib, gib_per_worker)
-    if efficient { std.num.min(n, EFFICIENT_MAX_JOBS) } else { n }
+    if efficient { std.num.min(n, EFFICIENT_MAX_LIBLLVM_JOBS) } else { n }
 }
 
 /// Active in-process libLLVM worker count for this host (`BLOOD_JOBS`, else RAM-aware default
