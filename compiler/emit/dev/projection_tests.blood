@@ -409,24 +409,25 @@ test "dev_image_for avoids cloning batch units and sources" {
     assert rel.fallback_units is .None
 }
 
-test "staged ObjImage spill/load round-trip matches in-memory dev_crossings bit-for-bit" {
-    let make_obj = |name: str, text_word: u8, relocs: Vec<compiler.RelocSite>| -> compiler.ObjImage {
-        compiler.ObjImage {
-            target: .Aarch64,
-            text: [text_word, 0u8, 0u8, 0xd6u8],
-            rodata: [],
-            symbols: [compiler.ObjSymDef { name, kind: .Global, section: .Text, at: 0u64 }],
-            relocs,
-        }
+priv fn staged_test_make_obj(name: str, text_word: u8, relocs: Vec<compiler.RelocSite>) -> compiler.ObjImage {
+    compiler.ObjImage {
+        target: .Aarch64,
+        text: [text_word, 0u8, 0u8, 0xd6u8],
+        rodata: [],
+        symbols: [compiler.ObjSymDef { name, kind: .Global, section: .Text, at: 0u64 }],
+        relocs,
     }
-    let obj_z = make_obj("_blood$$z_fn", 0x11u8, [
+}
+
+test "staged ObjImage spill/load round-trip matches in-memory dev_crossings bit-for-bit" {
+    let obj_z = staged_test_make_obj("_blood$$z_fn", 0x11u8, [
         compiler.RelocSite { section: .Text, at: 0u64, symbol: "_blood$$a_fn", kind: .Branch26, addend: 0i64 },
         compiler.RelocSite { section: .Text, at: 0u64, symbol: "_blood$$provider_fn", kind: .Branch26, addend: 0i64 },
         compiler.RelocSite { section: .Text, at: 0u64, symbol: "${compiler.ARM64_CONST_GETTER}k0", kind: .Branch26, addend: 0i64 },
         compiler.RelocSite { section: .Text, at: 0u64, symbol: "_memcpy", kind: .Branch26, addend: 0i64 },
     ])
-    let obj_dropped = make_obj("_blood$$dropped_fn", 0x22u8, [])
-    let obj_a = make_obj("_blood$$a_fn", 0x33u8, [
+    let obj_dropped = staged_test_make_obj("_blood$$dropped_fn", 0x22u8, [])
+    let obj_a = staged_test_make_obj("_blood$$a_fn", 0x33u8, [
         compiler.RelocSite { section: .Text, at: 0u64, symbol: "${compiler.ARM64_C_IMPORT}puts", kind: .Jump26, addend: 0i64 },
         compiler.RelocSite { section: .Text, at: 0u64, symbol: "___blood_rt_helper", kind: .Branch26, addend: 0i64 },
     ])
