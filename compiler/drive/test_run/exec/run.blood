@@ -556,8 +556,9 @@ fn k2_prepare_choice_cohort(
             let objs_lease = acquire_objs_read_lease(host_cache, host_cache_access)
             defer release_objs_read_lease(move objs_lease)
             let eff_host_cache = leased_host_cache(host_cache, host_cache_access, objs_lease)
+            let direct_release = blood.emit.DevSessionRelease { allow: false }
             let (assembled, link_obs) = try {
-                qv2_host_batch_image(mut cs, mut disk, h.identity, move sub_batch, .Test, native, sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture)?
+                qv2_host_batch_image_with_release(mut cs, mut disk, h.identity, move sub_batch, .Test, native, move sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture, mut direct_release)?
             } catch {
                 f => {
                     k2_verdicts_invalidate_native_routes(mut h.verdicts, native, .Declined)
@@ -572,7 +573,7 @@ fn k2_prepare_choice_cohort(
             if accepted is .Some(_) {
                 k2_verdicts_record_observed_native(mut h.verdicts, env.hit.id, move link_obs)
             } else {
-                direct_sources = .Some(sources)
+                direct_sources = move direct_release.fallback_sources
             }
             accepted
         } else { Option<(blood.emit.DevImage, blood.emit.NativeLinkSpec)>.None }
@@ -713,8 +714,9 @@ fn k2_prepare_choice(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Sess
         let objs_lease = acquire_objs_read_lease(host_cache, host_cache_access)
         defer release_objs_read_lease(move objs_lease)
         let eff_host_cache = leased_host_cache(host_cache, host_cache_access, objs_lease)
+        let direct_release = blood.emit.DevSessionRelease { allow: false }
         let (assembled, link_obs) = try {
-            qv2_host_image(mut cs, mut disk, h.identity, product, link, .Test, native, sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture)?
+            qv2_host_image(mut cs, mut disk, h.identity, product, mut link, .Test, native, move sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture, mut direct_release)?
         } catch {
             f => {
                 k2_verdicts_invalidate_native_routes(mut h.verdicts, native, .Declined)
@@ -729,7 +731,7 @@ fn k2_prepare_choice(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Sess
         if accepted is .Some(_) {
             k2_verdicts_record_observed_native(mut h.verdicts, hit.id, move link_obs)
         } else {
-            direct_sources = .Some(sources)
+            direct_sources = move direct_release.fallback_sources
         }
         accepted
     } else { Option<(blood.emit.DevImage, blood.emit.NativeLinkSpec)>.None }

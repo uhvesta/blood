@@ -1357,7 +1357,7 @@ priv fn dx_l1_run_case(
     defer { cs.close() }
     assert cs.is_clean()
     let link = cs.selected_link(prod)?
-    let .Some(pub_img) = dev_selection_image(mut cs, prod, link, .Dev, opts, identity, out, Map.new(), move DevPackage {})? else {
+    let .Some(pub_img) = dev_selection_image(mut cs, prod, move link.clone(), .Dev, opts, identity, out, move Map.new(), move DevPackage {})? else {
         return assert false
     }
     let bundled_exp = "${bundled_ref.dir}/${blood.dev.LAYER1_EXPORTS_NAME}"
@@ -1376,7 +1376,7 @@ priv fn dx_l1_run_case(
         assert std.sys.Process.run_status(std.sys.command(out))?.status == .Code(want_code)
     }
     // Warm replay preserves both Layer 1 library and exports.pack companions in DevPublished.
-    let .Some(warm) = dev_selection_image(mut cs, prod, link, .Dev, opts, identity, out, Map.new(), move DevPackage {})? else {
+    let .Some(warm) = dev_selection_image(mut cs, prod, move link.clone(), .Dev, opts, identity, out, move Map.new(), move DevPackage {})? else {
         return assert false
     }
     assert warm.companions.len() == want_comp_count
@@ -1731,7 +1731,7 @@ test "x64 layer1: hello and sieve share digest-bound Layer 1 inode/digest, count
             defer { cs.close() }
             assert cs.is_clean()
             let link = cs.selected_link(prod)?
-            let .Some(pub_img) = dev_selection_image(mut cs, prod, link, .Dev, opts, identity.clone(), out.clone(), Map.new(), move DevPackage {})? else {
+            let .Some(pub_img) = dev_selection_image(mut cs, prod, move link.clone(), .Dev, opts, identity.clone(), out.clone(), move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert pub_img.companions.lookup(bundled_so.clone()) == .Some(want_out_digest)
@@ -2005,7 +2005,7 @@ test "x64 layer1: same-directory rebuild switching exports.pack invalidates fini
             defer { cs.close() }
             assert cs.is_clean()
             let link = cs.selected_link(hello_prod)?
-            let .Some(pub_a) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_a_cold, identity, out_cold, Map.new(), move DevPackage {})? else {
+            let .Some(pub_a) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_a_cold, identity, out_cold, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert pub_a.companions.len() == 3u64
@@ -2022,7 +2022,7 @@ test "x64 layer1: same-directory rebuild switching exports.pack invalidates fini
             assert ins_cold_a is .Some(_)
 
             // Warm unchanged replay preserves both companions and reuses shim_a.
-            let .Some(warm_a) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_a_cold, identity, out_cold, Map.new(), move DevPackage {})? else {
+            let .Some(warm_a) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_a_cold, identity, out_cold, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert warm_a.companions.len() == 3u64
@@ -2032,7 +2032,7 @@ test "x64 layer1: same-directory rebuild switching exports.pack invalidates fini
             assert warm_a.image is .X64(wi) && wi.provider == shim_a
 
             // Seed out_hot cold against A so the next step exercises a real delta hot patch.
-            let .Some(seed_hot) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_a_hot, identity, out_hot, Map.new(), move DevPackage {})? else {
+            let .Some(seed_hot) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_a_hot, identity, out_hot, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert seed_hot.companions.lookup(exp_path) == .Some(exp_a_out)
@@ -2090,7 +2090,7 @@ test "x64 layer1: same-directory rebuild switching exports.pack invalidates fini
             defer { cs.close() }
             assert cs.is_clean()
             let link = cs.selected_link(hello_prod)?
-            let .Some(patch_a) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_a_hot, identity, out_hot, Map.new(), move DevPackage {})? else {
+            let .Some(patch_a) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_a_hot, identity, out_hot, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert patch_a.image is .X64(pi) && pi.provider == shim_a
@@ -2159,12 +2159,12 @@ test "x64 layer1: same-directory rebuild switching exports.pack invalidates fini
             assert cs.is_clean()
             let link = cs.selected_link(hello_prod)?
             // Even with a stale `ref_a` on A's exact output stream, rebuild never reuses `shim_a`.
-            let .Some(stale_pub) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_a_cold, identity, out_cold, Map.new(), move DevPackage {})? else {
+            let .Some(stale_pub) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_a_cold, identity, out_cold, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert stale_pub.image is .X64(si) && si.provider != shim_a && stale_pub.companions.len() == 0u64
 
-            let .Some(pub_b) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_b, identity, out_hot, Map.new(), move DevPackage {})? else {
+            let .Some(pub_b) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_b, identity, out_hot, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert pub_b.companions.len() == 3u64
@@ -2379,7 +2379,7 @@ test "x64 dynamic PIE: zero clang/lld, void/u8/const execution, hot patch, /tmp 
             defer { cs.close() }
             assert cs.is_clean()
             let link = cs.selected_link(hello_prod)?
-            let .Some(pub_h) = dev_selection_image(mut cs, hello_prod, link, .Dev, nocc_opts_hello, identity, out_hello, Map.new(), move DevPackage {})? else {
+            let .Some(pub_h) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, nocc_opts_hello, identity, out_hello, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert pub_h.dynamic_layer1 && !pub_h.dynamic_layer1_private
@@ -2397,7 +2397,7 @@ test "x64 dynamic PIE: zero clang/lld, void/u8/const execution, hot patch, /tmp 
             assert cs.is_clean()
             let link = cs.selected_link(void_prod)?
             let opts_v = ConductBuildOptions { objs_dir: "$root/ob-void", ..nocc_opts_hello.clone() }
-            let .Some(pub_v) = dev_selection_image(mut cs, void_prod, link, .Dev, opts_v, identity, out_void, Map.new(), move DevPackage {})? else {
+            let .Some(pub_v) = dev_selection_image(mut cs, void_prod, move link.clone(), .Dev, opts_v, identity, out_void, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert pub_v.dynamic_layer1 && dx_is_dynamic_elf_for(out_void, resolved.manifest.lib_name)
@@ -2411,7 +2411,7 @@ test "x64 dynamic PIE: zero clang/lld, void/u8/const execution, hot patch, /tmp 
             assert cs.is_clean()
             let link = cs.selected_link(ptr_prod)?
             let opts_p = ConductBuildOptions { objs_dir: "$root/ob-ptr", ..nocc_opts_hello.clone() }
-            let .Some(pub_p) = dev_selection_image(mut cs, ptr_prod, link, .Dev, opts_p, identity, out_ptr, Map.new(), move DevPackage {})? else {
+            let .Some(pub_p) = dev_selection_image(mut cs, ptr_prod, move link.clone(), .Dev, opts_p, identity, out_ptr, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert pub_p.dynamic_layer1 && dx_is_dynamic_elf_for(out_ptr, resolved.manifest.lib_name)
@@ -2438,7 +2438,7 @@ test "x64 dynamic PIE: zero clang/lld, void/u8/const execution, hot patch, /tmp 
             defer { cs.close() }
             assert cs.is_clean()
             let link = cs.selected_link(hello_prod)?
-            let .Some(pub_h2) = dev_selection_image(mut cs, hello_prod, link, .Dev, nocc_opts_hello, identity, out_hello, Map.new(), move DevPackage {})? else {
+            let .Some(pub_h2) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, nocc_opts_hello, identity, out_hello, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert pub_h2.dynamic_layer1 && !pub_h2.dynamic_layer1_private
@@ -2477,7 +2477,7 @@ test "x64 dynamic PIE: zero clang/lld, void/u8/const execution, hot patch, /tmp 
                 target: DX_TARGET, objs_dir: "$root/ob-fb", host_cache: .Some("$root/hc-fb"),
                 cc_path: cc_path, dev_backend: .Some(.X64), std_dev_runtime: .Some(no_start_ref),
             }
-            let .Some(pub_fb) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_fb, identity, out_fb, Map.new(), move DevPackage {})? else {
+            let .Some(pub_fb) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_fb, identity, out_fb, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert !pub_fb.dynamic_layer1 && pub_fb.companions.len() == 2u64
@@ -2649,7 +2649,7 @@ test "x64 dynamic PIE: $ORIGIN relocation, symlink refusal, and missing/corrupt 
             defer { cs.close() }
             assert cs.is_clean()
             let link = cs.selected_link(hello_prod)?
-            let .Some(pub_a) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_a, identity, bin_a, Map.new(), move DevPackage {})? else {
+            let .Some(pub_a) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_a, identity, bin_a, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert pub_a.dynamic_layer1 && !pub_a.dynamic_layer1_private
@@ -2668,7 +2668,7 @@ test "x64 dynamic PIE: $ORIGIN relocation, symlink refusal, and missing/corrupt 
             assert cs.is_clean()
             let link = cs.selected_link(ret42_prod)?
             let opts_r = ConductBuildOptions { objs_dir: "$root/ob-r42", ..opts_a.clone() }
-            let .Some(pub_r) = dev_selection_image(mut cs, ret42_prod, link, .Dev, opts_r, identity, "$out_a/ret42", Map.new(), move DevPackage {})? else {
+            let .Some(pub_r) = dev_selection_image(mut cs, ret42_prod, move link.clone(), .Dev, opts_r, identity, "$out_a/ret42", move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert pub_r.dynamic_layer1 && dx_is_dynamic_elf_for("$out_a/ret42", so_name)
@@ -2689,12 +2689,12 @@ test "x64 dynamic PIE: $ORIGIN relocation, symlink refusal, and missing/corrupt 
             defer { cs.close() }
             assert cs.is_clean()
             let link = cs.selected_link(hello_prod)?
-            assert (try dev_selection_image(mut cs, hello_prod, link, .Dev, opts_a, identity, "$out_c/hello", Map.new(), move DevPackage {})) is .Ok(.None)
+            assert (try dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_a, identity, "$out_c/hello", move Map.new(), move DevPackage {})) is .Ok(.None)
             let opts_cc = ConductBuildOptions { cc_path: cc_path, ..opts_a.clone() }
             if saved[0u64] is .Some(orig_path) { blood.drive_core.host_setenv("PATH", orig_path) }
-            assert (try dev_selection_image(mut cs, hello_prod, link, .Dev, opts_cc, identity, "$out_c/hello", Map.new(), move DevPackage {})) is .Ok(.None)
+            assert (try dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_cc, identity, "$out_c/hello", move Map.new(), move DevPackage {})) is .Ok(.None)
             blood.drive_core.host_setenv("BLOOD_DEV_STRICT", "1")
-            assert (try dev_selection_image(mut cs, hello_prod, link, .Dev, opts_cc, identity, "$out_c/hello", Map.new(), move DevPackage {})) is .Err(_)
+            assert (try dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_cc, identity, "$out_c/hello", move Map.new(), move DevPackage {})) is .Err(_)
             native_test_unsetenv("BLOOD_DEV_STRICT")
             blood.drive_core.host_setenv("PATH", "")
         }
@@ -2723,10 +2723,10 @@ test "x64 dynamic PIE: $ORIGIN relocation, symlink refusal, and missing/corrupt 
             defer { cs.close() }
             assert cs.is_clean()
             let link = cs.selected_link(hello_prod)?
-            let .Some(pub_d) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_a, identity, bin_d, Map.new(), move DevPackage {})? else { return assert false }
+            let .Some(pub_d) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_a, identity, bin_d, move Map.new(), move DevPackage {})? else { return assert false }
             assert dx_save_dev_receipt(objs_dir, slot_d, key_d, vroot, pub_d, bin_d, cs, mut disk) is .Some(_)
             let ino_d = dx_file_ino(comp_d)
-            let .Some(pub_d2) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_a, identity, bin_d2, Map.new(), move DevPackage {})? else { return assert false }
+            let .Some(pub_d2) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_a, identity, bin_d2, move Map.new(), move DevPackage {})? else { return assert false }
             assert dx_file_ino(comp_d) == ino_d
             assert dx_save_dev_receipt(objs_dir, slot_d2, key_d2, vroot, pub_d2, bin_d2, cs, mut disk) is .Some(_)
         }
@@ -2751,7 +2751,7 @@ test "x64 dynamic PIE: $ORIGIN relocation, symlink refusal, and missing/corrupt 
             defer { cs.close() }
             assert cs.is_clean()
             let link = cs.selected_link(hello_prod)?
-            let .Some(pub_re) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_a, identity, bin_d, Map.new(), move DevPackage {})? else { return assert false }
+            let .Some(pub_re) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_a, identity, bin_d, move Map.new(), move DevPackage {})? else { return assert false }
             assert pub_re.dynamic_layer1 && pub_re.companions.lookup(comp_d) == .Some(l1_so_out)
             assert dx_save_dev_receipt(objs_dir, slot_d, key_d, vroot, pub_re, bin_d, cs, mut disk) is .Some(_)
         }
@@ -2777,7 +2777,7 @@ test "x64 dynamic PIE: $ORIGIN relocation, symlink refusal, and missing/corrupt 
             defer { cs.close() }
             assert cs.is_clean()
             let link = cs.selected_link(hello_prod)?
-            let .Some(pub_fix) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_a, identity, bin_d, Map.new(), move DevPackage {})? else { return assert false }
+            let .Some(pub_fix) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, opts_a, identity, bin_d, move Map.new(), move DevPackage {})? else { return assert false }
             assert pub_fix.dynamic_layer1 && pub_fix.companions.lookup(comp_d) == .Some(l1_so_out)
             assert dx_save_dev_receipt(objs_dir, slot_d, key_d, vroot, pub_fix, bin_d, cs, mut disk) is .Some(_)
         }
@@ -3119,7 +3119,7 @@ test "x64 layer1: selection_patch rejects snapshot sealed over tampered so and a
         }
         let out_q = "$root/out-q/hello"
         std.sys.Fs.make_dir_all("$root/out-q")?
-        let .Some(pub_q) = dev_selection_image(mut cs, hello_prod, link, .Dev, q_opts.clone(), identity, out_q, Map.new(), move DevPackage {})? else {
+        let .Some(pub_q) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, q_opts.clone(), identity, out_q, move Map.new(), move DevPackage {})? else {
             return assert false
         }
         assert !pub_q.dynamic_layer1 && pub_q.companions.len() == 2u64
@@ -3169,7 +3169,7 @@ test "x64 layer1: selection_patch rejects snapshot sealed over tampered so and a
             let out_d = "$root/out-d/hello"
             let d_companion = "$root/out-d/${d_man.lib_name}"
             std.sys.Fs.make_dir_all("$root/out-d")?
-            let .Some(pub_d) = dev_selection_image(mut cs, hello_prod, link, .Dev, d_opts.clone(), identity, out_d, Map.new(), move DevPackage {})? else {
+            let .Some(pub_d) = dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, d_opts.clone(), identity, out_d, move Map.new(), move DevPackage {})? else {
                 return assert false
             }
             assert pub_d.dynamic_layer1 && pub_d.companions.len() == 3u64
@@ -3461,7 +3461,9 @@ test "x64 layer1: qv2_image_with_pre_proof skips probe on dynamic PIE hit and ca
         blood.drive_core.host_setenv("BLOOD_OBJ_CACHE", "$root/hc-d")
         std.sys.Fs.make_dir_all("$root/out-d")?
         let out_d = "$root/out-d/hello"
-        let (pub_d_opt, pre_d) = blood.drive.qv2_image_with_pre_proof(mut cs, mut disk, vroot.clone(), identity.clone(), link.clone(), "$root/ob-d", .Some("$root/hc-d"), .ReadWrite, .Some(d_ref.clone()), out_d.clone(), DX_TARGET, false, true, Map.new())?
+        let link_d = link.clone()
+        let src_d = Map.new<blood.link.UnitId, compiler.UnitSource>()
+        let (pub_d_opt, pre_d) = blood.drive.qv2_image_with_pre_proof(mut cs, mut disk, vroot.clone(), identity.clone(), mut link_d, "$root/ob-d", .Some("$root/hc-d"), .ReadWrite, .Some(d_ref.clone()), out_d.clone(), DX_TARGET, false, true, mut src_d)?
         let .Some(pub_d) = pub_d_opt else { return assert false }
         assert pub_d.dynamic_layer1 && !pub_d.dynamic_layer1_private && pre_d is .None && pub_d.provider_tool is .None && pub_d.provider_cc is .None
         assert dx_is_dynamic_elf_for(out_d.clone(), d_man.lib_name)
@@ -3479,12 +3481,12 @@ test "x64 layer1: qv2_image_with_pre_proof skips probe on dynamic PIE hit and ca
         defer std.sync.Shared.release_mutex<u64>(move d_cnt)
         let dl1 = d_cnt.share()
         let pub_dc = provide { DxCountProbe(move dl1) } {
-            dev_selection_image(mut cs, hello_prod, link.clone(), .Dev, dc_opts.clone(), identity.clone(), out_dc.clone(), Map.new(), move DevPackage {})?
+            dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, dc_opts.clone(), identity.clone(), out_dc.clone(), move Map.new(), move DevPackage {})?
         }
         assert pub_dc is .Some(pd1) && pd1.dynamic_layer1 && dx_probe_count(d_cnt) == 0u64
         let dl2 = d_cnt.share()
         let pub_dc2 = provide { DxCountProbe(move dl2) } {
-            dev_selection_image(mut cs, hello_prod, link.clone(), .Dev, dc_opts, identity.clone(), out_dc, Map.new(), move DevPackage {})?
+            dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, dc_opts, identity.clone(), out_dc, move Map.new(), move DevPackage {})?
         }
         assert pub_dc2 is .Some(pd2) && pd2.dynamic_layer1 && dx_probe_count(d_cnt) == 0u64
 
@@ -3498,7 +3500,9 @@ test "x64 layer1: qv2_image_with_pre_proof skips probe on dynamic PIE hit and ca
         blood.drive_core.host_setenv("BLOOD_OBJ_CACHE", "$root/hc-q")
         std.sys.Fs.make_dir_all("$root/out-q")?
         let out_q = "$root/out-q/hello"
-        let (pub_q_opt, pre_q) = blood.drive.qv2_image_with_pre_proof(mut cs, mut disk, vroot.clone(), identity.clone(), link.clone(), "$root/ob-q", .Some("$root/hc-q"), .ReadWrite, .Some(q_ref.clone()), out_q.clone(), DX_TARGET, false, true, Map.new())?
+        let link_q = link.clone()
+        let src_q = Map.new<blood.link.UnitId, compiler.UnitSource>()
+        let (pub_q_opt, pre_q) = blood.drive.qv2_image_with_pre_proof(mut cs, mut disk, vroot.clone(), identity.clone(), mut link_q, "$root/ob-q", .Some("$root/hc-q"), .ReadWrite, .Some(q_ref.clone()), out_q.clone(), DX_TARGET, false, true, mut src_q)?
         let .Some(pub_q) = pub_q_opt else { return assert false }
         assert !pub_q.dynamic_layer1 && pre_q is .Some(pq_ref) && pub_q.provider_tool is .Some(pt_q) && pt_q == pq_ref.provider_tool && pub_q.provider_cc is .Some(pc_q) && pc_q == pq_ref.provider_cc
         let prod_q = blood.drive.BuildProduct { slot: .Some(slot_q), key: .Some(key) }
@@ -3506,7 +3510,9 @@ test "x64 layer1: qv2_image_with_pre_proof skips probe on dynamic PIE hit and ca
         blood.drive.qv2_install_dev_x64_companions(mut prod_q, pub_q, out_q.clone(), mut disk)
         assert prod_q.installed is .Some(inst_q) && !inst_q.dev_dynamic && !inst_q.dev_standalone
 
-        let (pub_q2_opt, pre_q2) = blood.drive.qv2_image_with_pre_proof(mut cs, mut disk, vroot.clone(), identity.clone(), link.clone(), "$root/ob-q", .Some("$root/hc-q"), .ReadWrite, .Some(q_ref.clone()), out_q.clone(), DX_TARGET, false, true, Map.new())?
+        let link_q2 = link.clone()
+        let src_q2 = Map.new<blood.link.UnitId, compiler.UnitSource>()
+        let (pub_q2_opt, pre_q2) = blood.drive.qv2_image_with_pre_proof(mut cs, mut disk, vroot.clone(), identity.clone(), mut link_q2, "$root/ob-q", .Some("$root/hc-q"), .ReadWrite, .Some(q_ref.clone()), out_q.clone(), DX_TARGET, false, true, mut src_q2)?
         let .Some(pub_q2) = pub_q2_opt else { return assert false }
         assert !pub_q2.dynamic_layer1 && pre_q2 is .Some(pq2_ref) && pub_q2.provider_tool is .Some(pt_q2) && pt_q2 == pq2_ref.provider_tool && pub_q2.provider_cc is .Some(pc_q2) && pc_q2 == pq2_ref.provider_cc
         let prod_q2 = blood.drive.BuildProduct { slot: .Some(slot_q), key: .Some(key) }
@@ -3514,7 +3520,9 @@ test "x64 layer1: qv2_image_with_pre_proof skips probe on dynamic PIE hit and ca
         blood.drive.qv2_install_dev_x64_companions(mut prod_q2, pub_q2, out_q.clone(), mut disk)
         assert prod_q2.installed is .Some(inst_q2) && !inst_q2.dev_dynamic && !inst_q2.dev_standalone
 
-        let (pub_nr_opt, pre_nr) = blood.drive.qv2_image_with_pre_proof(mut cs, mut disk, vroot, identity.clone(), link.clone(), "$root/ob-q", .Some("$root/hc-q"), .ReadWrite, .Some(q_ref.clone()), out_q, DX_TARGET, false, false, Map.new())?
+        let link_nr = link.clone()
+        let src_nr = Map.new<blood.link.UnitId, compiler.UnitSource>()
+        let (pub_nr_opt, pre_nr) = blood.drive.qv2_image_with_pre_proof(mut cs, mut disk, vroot, identity.clone(), mut link_nr, "$root/ob-q", .Some("$root/hc-q"), .ReadWrite, .Some(q_ref.clone()), out_q, DX_TARGET, false, false, mut src_nr)?
         assert pub_nr_opt is .Some(pnr) && !pnr.dynamic_layer1 && pre_nr is .None && pnr.provider_tool is .Some(_) && pnr.provider_cc is .Some(_)
 
         blood.drive_core.host_setenv("BLOOD_OBJ_CACHE", "$root/hc-qc")
@@ -3528,12 +3536,12 @@ test "x64 layer1: qv2_image_with_pre_proof skips probe on dynamic PIE hit and ca
         defer std.sync.Shared.release_mutex<u64>(move q_cnt)
         let ql1 = q_cnt.share()
         let pub_qc = provide { DxCountProbe(move ql1) } {
-            dev_selection_image(mut cs, hello_prod, link.clone(), .Dev, qc_opts.clone(), identity.clone(), out_qc.clone(), Map.new(), move DevPackage {})?
+            dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, qc_opts.clone(), identity.clone(), out_qc.clone(), move Map.new(), move DevPackage {})?
         }
         assert pub_qc is .Some(pq1) && !pq1.dynamic_layer1 && dx_probe_count(q_cnt) == 1u64
         let ql2 = q_cnt.share()
         let pub_qc2 = provide { DxCountProbe(move ql2) } {
-            dev_selection_image(mut cs, hello_prod, link, .Dev, qc_opts, identity, out_qc, Map.new(), move DevPackage {})?
+            dev_selection_image(mut cs, hello_prod, move link.clone(), .Dev, qc_opts, identity, out_qc, move Map.new(), move DevPackage {})?
         }
         assert pub_qc2 is .Some(pq2) && !pq2.dynamic_layer1 && dx_probe_count(q_cnt) == 2u64
     }

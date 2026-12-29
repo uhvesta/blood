@@ -382,8 +382,10 @@ test "dev_checked_closure moves linked module without cloning" {
 
 test "dev_image_for avoids cloning batch units and sources" {
     let forbidden_batch_units_clone = ["b", ".", "link", ".", "units", ".", "clone"]
-    let forbidden_selection_sources_clone = ["sources", ":", "sources", ".", "clone"]
+    let forbidden_link_units_clone = ["link", ".", "units", ".", "clone"]
+    let forbidden_sources_clone = ["sources", ".", "clone"]
     let forbidden_decline_sources = ["let", "decline_sources"]
+    let forbidden_eager_decline_units = ["let", "decline_units"]
     let expected_move_sources = ["move", "sources", ":", "Map"]
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let path = "${emit_dev_repo_root()}/compiler/emit/dev/selection.blood"
@@ -393,13 +395,16 @@ test "dev_image_for avoids cloning batch units and sources" {
         let saw_move_sources: u64 = 0u64
         for i in 0..view.len() {
             assert !tokens_match_texts(view, i, forbidden_batch_units_clone)
-            assert !tokens_match_texts(view, i, forbidden_selection_sources_clone)
+            assert !tokens_match_texts(view, i, forbidden_link_units_clone)
+            assert !tokens_match_texts(view, i, forbidden_sources_clone)
             assert !tokens_match_texts(view, i, forbidden_decline_sources)
+            assert !tokens_match_texts(view, i, forbidden_eager_decline_units)
             if tokens_match_texts(view, i, expected_move_sources) { saw_move_sources += 1u64 }
         }
-        assert saw_move_sources >= 2u64
+        assert saw_move_sources >= 4u64
     }
 
     let rel = DevSessionRelease {}
     assert rel.fallback_sources is .None
+    assert rel.fallback_units is .None
 }

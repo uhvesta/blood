@@ -1541,7 +1541,7 @@ fn qv2_artifacts(
             } else {
                 Option<blood.dev.Layer1Ref>.None
             }
-            let (published_opt, pre_dev_proof) = qv2_image_with_pre_proof(mut cs, mut disk, root, env.identity, link, "${env.db}/k2-objects", env.host_cache.clone(), img_access, std_dev_runtime, out, triple, env.inv.read_only_store, want_receipt, sources, no_fallback)?
+            let (published_opt, pre_dev_proof) = qv2_image_with_pre_proof(mut cs, mut disk, root, env.identity, mut link, "${env.db}/k2-objects", env.host_cache.clone(), img_access, std_dev_runtime, out, triple, env.inv.read_only_store, want_receipt, mut sources, no_fallback)?
             if published_opt is .Some(published) {
                 try { blood.emit.retire_output_state_abi(out, mut disk)? } catch {
                     blood.drive_core.IoFailed { path, code } => fail HostRefusal { text: "cannot retire stale state ABI sidecar: ${blood.drive_core.io_code_text(path, code)}" }

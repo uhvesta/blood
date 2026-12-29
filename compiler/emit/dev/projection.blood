@@ -1020,6 +1020,7 @@ pub struct DevSessionRelease {
     pub released: bool = false
     pub fallback_closed: Option<blood.query.ClosedBundle> = .None
     pub fallback_sources: Option<Map<blood.link.UnitId, compiler.UnitSource>> = .None
+    pub fallback_units: Option<Vec<blood.query.DevRow>> = .None
 }
 
 priv fn dev_project_checked_with(

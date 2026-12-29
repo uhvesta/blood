@@ -795,7 +795,7 @@ test "dev_selection_image refuses a cached provider snapshot under strict standa
         blood.drive_core.host_setenv("BLOOD_DEV_STRICT", "1")
         assert selection_patch_open(mut cs, sel, stream)? is .None
         let refused = try {
-            let _ = dev_selection_image(mut cs, prod, link, .Dev, opts, identity, out, Map.new(), move DevPackage {})?
+            let _ = dev_selection_image(mut cs, prod, move link.clone(), .Dev, opts, identity, out, move Map.new(), move DevPackage {})?
             false
         } catch {
             EmitFault.BodyGap { item, reason } => item == "dev" && reason.contains("standalone x64:")
@@ -1094,7 +1094,7 @@ test "dev_selection_image builds and warm-updates standalone x64 programs with c
             defer { cs1.close() }
             assert cs1.is_clean()
             let link1 = cs1.selected_link(prod.clone())?
-            assert dev_selection_image(mut cs1, prod.clone(), link1.clone(), .Dev, opts.clone(), identity.clone(), out.clone(), Map.new(), move DevPackage {})? is .Some(DevPublished { image: .X64(_), .. })
+            assert dev_selection_image(mut cs1, prod.clone(), move link1.clone(), .Dev, opts.clone(), identity.clone(), out.clone(), move Map.new(), move DevPackage {})? is .Some(DevPublished { image: .X64(_), .. })
             selection_provider(link1)
         }
         let cmd1 = std.sys.command(out.clone())
@@ -1117,7 +1117,7 @@ test "dev_selection_image builds and warm-updates standalone x64 programs with c
             assert cs2.is_clean()
             let link2 = cs2.selected_link(prod.clone())?
             assert selection_provider(link2.clone()) == prov1
-            assert dev_selection_image(mut cs2, prod.clone(), link2, .Dev, opts.clone(), identity.clone(), out.clone(), Map.new(), move DevPackage {})? is .Some(DevPublished { image: .X64(_), .. })
+            assert dev_selection_image(mut cs2, prod.clone(), move link2, .Dev, opts.clone(), identity.clone(), out.clone(), move Map.new(), move DevPackage {})? is .Some(DevPublished { image: .X64(_), .. })
         }
         let cmd2 = std.sys.command(out.clone())
         cmd2.env = .Some(["PATH="])
@@ -1134,7 +1134,7 @@ test "dev_selection_image builds and warm-updates standalone x64 programs with c
             assert cs3.is_clean()
             let link3 = cs3.selected_link(prod)?
             assert selection_provider(link3) != prov1
-            assert dev_selection_image(mut cs3, prod, link3, .Dev, opts.clone(), identity, out, Map.new(), move DevPackage {})? is .Some(DevPublished { image: .X64(_), .. })
+            assert dev_selection_image(mut cs3, prod, move link3, .Dev, opts.clone(), identity, out, move Map.new(), move DevPackage {})? is .Some(DevPublished { image: .X64(_), .. })
         }
         let cmd3 = std.sys.command(out)
         cmd3.env = .Some(["PATH="])
@@ -1151,7 +1151,7 @@ test "dev_selection_image builds and warm-updates standalone x64 programs with c
             assert cs4.is_clean()
             let link4 = cs4.selected_link(prod)?
             assert selection_provider(link4) != prov1
-            assert dev_selection_image(mut cs4, prod, link4, .Dev, opts, identity, out, Map.new(), move DevPackage {})? is .Some(DevPublished { image: .X64(_), .. })
+            assert dev_selection_image(mut cs4, prod, move link4, .Dev, opts, identity, out, move Map.new(), move DevPackage {})? is .Some(DevPublished { image: .X64(_), .. })
         }
         let cmd4 = std.sys.command(out)
         cmd4.env = .Some(["PATH="])
@@ -1738,10 +1738,10 @@ test "dev_package invalidates arm64 provider on static library rebuild and decli
         let identity = BinaryIdentity { image: di_hash(192), stages: blood.drive_core.StageIds.ephemeral("di-lib"), emitter, query: di_hash(192) }
         let out_bin = "$root/declined"
         provide { NoDevProviderProbe } {
-            assert dev_selection_image(mut cs, prod, link, .Test, lib_opts.clone(), identity, out_bin, Map.new(), move pkg_gone)? is .None
+            assert dev_selection_image(mut cs, prod, move link.clone(), .Test, lib_opts.clone(), identity, out_bin, move Map.new(), move pkg_gone)? is .None
             let strict_opts = ConductBuildOptions { strict: true, ..lib_opts }
             let refused = try {
-                let _ = dev_selection_image(mut cs, prod, link, .Test, strict_opts, identity, out_bin, Map.new(), move DevPackage { proved: false })?
+                let _ = dev_selection_image(mut cs, prod, move link.clone(), .Test, strict_opts, identity, out_bin, move Map.new(), move DevPackage { proved: false })?
                 false
             } catch {
                 EmitFault.BodyGap { item, reason } => item == "dev" && reason == "unprovable package link inputs"
@@ -3642,7 +3642,7 @@ test "dev_selection_image hot-patches standalone x64 executables across relative
                 defer { cs.close() }
                 assert cs.is_clean()
                 let link = cs.selected_link(prod)?
-                assert dev_selection_image(mut cs, prod, link, .Dev, opts, identity, out_sp, Map.new(), move DevPackage {})? is .Some(DevPublished { image: .X64(_), primary_digest: .Some(_), .. })
+                assert dev_selection_image(mut cs, prod, move link.clone(), .Dev, opts, identity, out_sp, move Map.new(), move DevPackage {})? is .Some(DevPublished { image: .X64(_), primary_digest: .Some(_), .. })
             }
             assert dev_hot_open(s) is .Some(_)
             let cmd = std.sys.command(want_path)

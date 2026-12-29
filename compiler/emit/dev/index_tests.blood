@@ -885,7 +885,7 @@ priv fn index_test_select_image(
     slot: view std.sync.Shared<std.sync.Mutex<u64>>,
 ) -> Option<DevPublished> needs { std.os.Libc, std.sys.Fs } fails { EmitFault } {
     provide { DxCountProbe(slot.share()) } {
-        dev_selection_image(mut cs, prod, link, .Test, opts, identity, out, Map.new(),
+        dev_selection_image(mut cs, prod, move link.clone(), .Test, opts, identity, out, move Map.new(),
             move DevPackage {})?
     }
 }
