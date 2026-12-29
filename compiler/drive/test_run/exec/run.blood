@@ -596,7 +596,7 @@ fn k2_prepare_choice_cohort(
         return true
     }
     if replay_key is .None && replay_witness is .None && session_state is .Active && env.session_lifetime is .ReleaseBeforeEmit && !k2_has_more_uncached_picks(env.pick_ids, env.pick_pos) &&
-        exec is .Bundle(_, _, _) && !(t.engine is .Vm | .Auto) && t.target == blood.drive_core.host_target_triple() {
+        exec is .Bundle(_, _, _) && (!(t.engine is .Vm | .Auto) || blood.runner.may_cutover_native(t, h.policy)) && t.target == blood.drive_core.host_target_triple() {
         let _ = blood.drive_core.advance_span(mut prof, mut phase, .ReleaseForEmit)
         k2_release_session_for_emit(mut cs)
         session_state = .Released
@@ -729,7 +729,7 @@ fn k2_prepare_choice(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Sess
         }
     }
     let pin = cs.result.evaluated.fence
-    if replay_key is .None && replay_witness is .None && session_lifetime is .ReleaseBeforeEmit && exec is .Bundle(_, _, _) && !(t.engine is .Vm | .Auto) && t.target == blood.drive_core.host_target_triple() {
+    if replay_key is .None && replay_witness is .None && session_lifetime is .ReleaseBeforeEmit && exec is .Bundle(_, _, _) && (!(t.engine is .Vm | .Auto) || blood.runner.may_cutover_native(t, h.policy)) && t.target == blood.drive_core.host_target_triple() {
         let _ = blood.drive_core.advance_span(mut prof, mut phase, .ReleaseForEmit)
         k2_clear_link_inputs(mut link)
         if ctx.cold { ctx.answers = blood.query.WaveRecorder.new(pin.head, product) }
