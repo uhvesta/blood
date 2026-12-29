@@ -377,6 +377,51 @@ priv fn finalize_release(mut cs: QuerySession, fence: ReleaseFence, move evidenc
     cs.released = .Some(move rel)
 }
 
+/// Drops non-close `Wave` scratch tables and non-close `wave.computed` facets (`.Check`,
+/// `.Access`, `.Expand`, `.Emit`, `.Behavior`, `.Members`, `.Test`, `.Verify`, and `.Unit` /
+/// `.CountedUnit` `.DevInput` blobs) before `closed` / `closed_test_batch` decodes the
+/// `ClosedBundle`, when the caller is about to call `release_for_emit` right after closing.
+/// No-op if already released or if `retain_evidence` is enabled.
+pub fn QuerySession.drop_pre_close_facets(mut cs: QuerySession) {
+    if cs.released is .Some(_) || cs.retain_evidence { return }
+    let old = std.mem.replace<Map<blood_core.Product, Vec<blood_core.Output>>>(mut cs.reader.wave.computed, Map.new())
+    let kept = Map.with_capacity<blood_core.Product, Vec<blood_core.Output>>(old.len() / 2u64)
+    let keys = old.keys_view()
+    let vals = old.values_view_mut()
+    for i in 0..keys.len {
+        let p = keys[i]
+        if !(p.phase is .Contract | .Bake | .Instance | .Unit | .CountedUnit | .Link) { continue }
+        let rows = std.mem.replace<Vec<blood_core.Output>>(mut vals[i], [])
+        if p.phase is .Unit | .CountedUnit {
+            let slim: Vec<blood_core.Output> = Vec.with_capacity(rows.len())
+            for out in move rows {
+                if !(out.facet is .DevInput) { slim.push(move out) }
+            }
+            kept.insert(p, move slim)
+        } else {
+            kept.insert(p, move rows)
+        }
+    }
+    cs.reader.wave.computed = move kept
+    cs.reader.wave.obs = ObsTables {}
+    cs.reader.wave.shared_front = SharedFrontCache {}
+    cs.reader.wave.decoded_programs = DecodedProgramStore {}
+    cs.reader.wave.programs = []
+    cs.reader.wave.pending_programs = []
+    cs.reader.wave.memo = FrontMemo {}
+    cs.reader.wave.affected = Set.new()
+    cs.reader.wave.produced = Set.new()
+    cs.reader.wave.invalidated = Set.new()
+    cs.reader.wave.verified_clean = Set.new()
+    cs.reader.wave.ranks = Map.new()
+    cs.reader.wave.held.clear()
+    cs.reader.wave.planner = PlannerTrace {}
+    cs.reader.wave.proof = ProofScratch {}
+    cs.closed_full = Map.new()
+    cs.closed_batch = Map.new()
+    if release_should_trim(std.perf.rss_bytes()) { let _ = std.rt.trim_heap() }
+}
+
 /// Drops the bulky query heap (owner store pages, cache tables/maps, wave state, and decoded
 /// links) while retaining compact live-fence, ledger, and optional replay-evidence state needed
 /// after native emission. Idempotent.

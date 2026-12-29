@@ -1543,3 +1543,52 @@ test "closed_with_link skips re-decoding LinkInputs, matches closed, and rejects
         }
     }
 }
+
+test "drop_pre_close_facets drops non-close facets and wave scratch while preserving identical ClosedBundle" {
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            std.sys.Fs.make_dir_all("/cache")?
+            let cuts = blood.store_v2.Cuts {}
+            blood.store_v2.initialize("/store", IMAGE_WRITER, IMAGE_BRANCH, mut cuts)?
+            let main_id = blood_core.DefId { hi: IMAGE_WRITER, lo: 1 }
+            let root = member_product(main_id, .Link)
+            let request = image_request(main_id, .Link)
+            let src = "pub fn main() -> u64 { helper(3) }\nfn helper(x: u64) -> u64 { x + 7 }"
+
+            let cs_base = real_check(src, request.clone())?
+            defer cs_base.close()
+            let want = cs_base.closed(root)?
+
+            let cs = real_check(src, request.clone())?
+            defer cs.close()
+            cs.drop_pre_close_facets()
+            for p in cs.reader.wave.computed.keys_view() {
+                assert p.phase is .Contract | .Bake | .Instance | .Unit | .CountedUnit | .Link
+                if p.phase is .Unit | .CountedUnit {
+                    if cs.reader.wave.computed.get_view(p) is .Some(rows) {
+                        for out in rows.view_of() {
+                            assert !(out.facet is .DevInput)
+                        }
+                    }
+                }
+            }
+            assert cs.reader.wave.ranks.len() == 0
+            assert cs.reader.wave.produced.len() == 0
+
+            let got = cs.closed(root)?
+            assert got.units.len() == want.units.len()
+            for i in 0..want.units.len() {
+                assert got.units[i].id == want.units[i].id
+                assert got.units[i].content == want.units[i].content
+            }
+
+            // Retain-evidence sessions treat `drop_pre_close_facets` as a no-op.
+            let cs_ev = real_check(src, request.clone())?
+            defer cs_ev.close()
+            let before_len = cs_ev.reader.wave.computed.len()
+            cs_ev.retain_evidence_on_release()
+            cs_ev.drop_pre_close_facets()
+            assert cs_ev.reader.wave.computed.len() == before_len
+        }
+    }
+}

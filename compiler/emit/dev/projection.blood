@@ -891,9 +891,10 @@ pub fn dev_effective_workers(workers: u64, efficient: bool) -> u64 {
 }
 
 /// Optional `QuerySession` release hook for cold direct batch emission: when `allow` is true,
-/// `dev_select_projection_layer1` snapshots `ClosedBundle` into `fallback_closed`, drops the
-/// multi-GB `QuerySession` heap via `cs.release_for_emit()` before lowering/provisioning, and
-/// sets `released = true`.
+/// `dev_prepare_selection_with_release` drops pre-close `QuerySession` facets before closing,
+/// releases the remaining `QuerySession` heap via `cs.release_for_emit()` immediately after
+/// closing (before `DevDirectory` / `DevClosure`), sets `released = true`, and moves `prog`
+/// into `fallback_closed` (zero clone) only if preparation declines with `blood.dev.Fallback`.
 pub struct DevSessionRelease {
     pub allow: bool = false
     pub released: bool = false
@@ -1030,13 +1031,26 @@ priv fn dev_prepare_selection(mut cs: blood.query.QuerySession, mut selection: D
 }
 
 priv fn dev_prepare_selection_with(mut cs: blood.query.QuerySession, mut selection: DevSelection, mut dir: DevDirectory, start: u64, layer1: Option<Layer1Index>) -> DevPreparedSelection needs { std.os.Libc, std.sys.Fs } fails { EmitFault, blood.dev.Fallback } {
+    let no_release = DevSessionRelease {}
+    dev_prepare_selection_with_release(mut cs, mut selection, mut dir, start, layer1, mut no_release)?
+}
+
+priv fn dev_prepare_selection_with_release(mut cs: blood.query.QuerySession, mut selection: DevSelection, mut dir: DevDirectory, start: u64, layer1: Option<Layer1Index>, mut release: DevSessionRelease) -> DevPreparedSelection needs { std.os.Libc, std.sys.Fs } fails { EmitFault, blood.dev.Fallback } {
     let c = selection.contract.clone()
+    if release.allow { cs.drop_pre_close_facets() }
     let prog = match c.selection {
         .Single(product) => (try cs.closed(product)).ok()
         .Batch(batch) => (try cs.closed_test_batch(batch)).ok()
     } ?? fail EmitFault.BodyGap { item: "query", reason: "unavailable cold program" }
+    if release.allow {
+        cs.release_for_emit()
+        release.released = true
+    }
     if c.selection is .Batch(batch) {
-        if prog.const_trap is .Trapped { fail blood.dev.Fallback { reason: "constant trap in test batch" } }
+        if prog.const_trap is .Trapped {
+            if release.released { release.fallback_closed = .Some(move prog) }
+            fail blood.dev.Fallback { reason: "constant trap in test batch" }
+        }
         let .Tests { cases, .. } = prog.entry else { fail EmitFault.BodyGap { item: "query", reason: "batch did not close as tests" } }
         let .Tests { tests } = batch.link.request.roots else { fail EmitFault.BodyGap { item: "query", reason: "invalid test batch roots" } }
         if cases.len() != tests.len() { fail EmitFault.BodyGap { item: "query", reason: "test batch dispatch count mismatch" } }
@@ -1044,7 +1058,10 @@ priv fn dev_prepare_selection_with(mut cs: blood.query.QuerySession, mut selecti
             if cases[i].lin != tests[i] { fail EmitFault.BodyGap { item: "query", reason: "test batch dispatch order mismatch" } }
         }
     }
-    if prog.target != c.target || !(prog.rt_mode is .Program) { fail blood.dev.Fallback { reason: "not a program" } }
+    if prog.target != c.target || !(prog.rt_mode is .Program) {
+        if release.released { release.fallback_closed = .Some(move prog) }
+        fail blood.dev.Fallback { reason: "not a program" }
+    }
     if c.backend is .X64 { prog.rt_mode = .Resident }
     let check = dev_closure_labels_with(prog, layer1)?
     let n_rows = selection.rows.len()
@@ -1063,7 +1080,13 @@ priv fn dev_prepare_selection_with(mut cs: blood.query.QuerySession, mut selecti
     let planned = std.rt.monotonic_ns()
     dev_stats("backend=$backend phase=verify units=${prog.units.len()} plan_ns=${planned - start}")
     let checked = dev_checked_closure(prog, move check)?
-    if checked.decline != "" { fail blood.dev.Fallback { reason: checked.decline } }
+    if checked.decline != "" {
+        if release.released {
+            if c.backend is .X64 { prog.rt_mode = .Program }
+            release.fallback_closed = .Some(move prog)
+        }
+        fail blood.dev.Fallback { reason: checked.decline }
+    }
     let verified = std.rt.monotonic_ns()
     DevPreparedSelection { prog, checked, roots, planned, verified }
 }
@@ -1119,15 +1142,10 @@ priv fn dev_select_projection_layer1(
         .None => .None
     }
     let DevPreparedSelection { prog, checked, roots, planned, verified } = try {
-        dev_prepare_selection_with(mut cs, mut selection, mut dir, start, l1_idx)?
+        dev_prepare_selection_with_release(mut cs, mut selection, mut dir, start, l1_idx, mut release)?
     } catch {
         blood.dev.Fallback { reason } => fail DevColdDecline { kind: .Closure, reason }
         e => fail e
-    }
-    if release.allow {
-        release.fallback_closed = .Some(prog.clone())
-        cs.release_for_emit()
-        release.released = true
     }
     let bundle = dev_bundle_summary(prog)
     let c = selection.contract.clone()
