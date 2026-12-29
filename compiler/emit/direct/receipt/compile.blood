@@ -187,7 +187,7 @@ priv fn emit_receipt_finish_partial(
         receipts, objs_dir, host_pub_dir, move built, move verified_glue, workers,
     )
     let partial = EmitPlan { target: target.clone(), units: move missed_units, hits: hits_count, renders }
-    if emit_trim_before_compile(n_missed, cfg, plain_cc, sanitized) { let _ = std.rt.trim_heap() }
+    if emit_trim_before_compile(n_missed, cfg, plain_cc, sanitized) || (n_missed >= EMIT_TRIM_MIN_SHARDS && blood.drive_core.efficient_mode()) { let _ = std.rt.trim_heap() }
     let host_publish: HostPublish = if host_pub_dir != "" {
         let replace: HostReplace = if host_corrupt { .ForceReplace } else { .KeepIdentical }
         .To { dir: host_pub_dir.clone(), replace }
@@ -346,7 +346,7 @@ priv fn emit_receipt_cold(folded: ShardPlan, mut inp: DirectEmitInput, receipts:
             Set.new<blood.Hash>(),
         )
     }
-    if emit_trim_before_compile(n, cfg, rt_cc, sanitized) { let _ = std.rt.trim_heap() }
+    if emit_trim_before_compile(n, cfg, rt_cc, sanitized) || (n >= EMIT_TRIM_MIN_SHARDS && blood.drive_core.efficient_mode()) { let _ = std.rt.trim_heap() }
     let host_publish: HostPublish = if host_pub_dir != "" {
         let replace: HostReplace = if host_corrupt { .ForceReplace } else { .KeepIdentical }
         .To { dir: host_pub_dir.clone(), replace }
