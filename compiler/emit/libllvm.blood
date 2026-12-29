@@ -548,6 +548,13 @@ priv fn libllvm_take_owned_ir(owned_irs: std.sync.Mutex<Vec<str>>, pos: u64) -> 
     })
 }
 
+priv fn libllvm_drop_owned_ir(owned_irs: Option<std.sync.Mutex<Vec<str>>>, pos: u64) {
+    match owned_irs {
+        Option.Some(irs) => { let _ = libllvm_take_owned_ir(irs, pos) }
+        Option.None => ()
+    }
+}
+
 priv fn libllvm_owned_ir_lens(owned_irs: std.sync.Mutex<Vec<str>>, n: u64) -> Vec<u64> {
     owned_irs.with(|mut slots: Vec<str>| -> Vec<u64> {
         let lens: Vec<u64> = Vec.with_capacity(n)
@@ -848,7 +855,7 @@ priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], l
             let level = levels[pos]
             let li = libllvm_level_slot(level)
             if dead[li] {
-                if owned_irs is Option.Some(irs) { let _ = libllvm_take_owned_ir(irs, pos) }
+                libllvm_drop_owned_ir(owned_irs, pos)
                 let (_, failed) = libllvm_level_failed(pos, level)
                 out.push((pos, libllvm_emit_result_to_tile_out(move failed, pos, sink)))
             } else {
@@ -863,7 +870,7 @@ priv fn Llvm.compile_tiles(l: Llvm, units: [EmittedUnit], unit_indices: [u64], l
                         }
                     }
                     if machine_failed {
-                        if owned_irs is Option.Some(irs) { let _ = libllvm_take_owned_ir(irs, pos) }
+                        libllvm_drop_owned_ir(owned_irs, pos)
                     }
                     if made is Option.Some(tm) { tms[li] = tm }
                 }
