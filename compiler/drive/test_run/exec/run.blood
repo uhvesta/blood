@@ -557,8 +557,12 @@ fn k2_prepare_choice_cohort(
             defer release_objs_read_lease(move objs_lease)
             let eff_host_cache = leased_host_cache(host_cache, host_cache_access, objs_lease)
             let direct_release = blood.emit.DevSessionRelease { allow: false }
+            let std_dev_runtime: Option<blood.dev.Layer1Ref> = match h.lib {
+                .Some(lib) => k2_std_dev_runtime_ref(lib, h.target)
+                .None => .None
+            }
             let (assembled, link_obs) = try {
-                qv2_host_batch_image_with_release(mut cs, mut disk, h.identity, move sub_batch, .Test, native, move sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture, mut direct_release)?
+                qv2_host_batch_image_with_release(mut cs, mut disk, h.identity, move sub_batch, .Test, native, move sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture, mut direct_release, std_dev_runtime)?
             } catch {
                 f => {
                     k2_verdicts_invalidate_native_routes(mut h.verdicts, native, .Declined)
@@ -715,8 +719,12 @@ fn k2_prepare_choice(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Sess
         defer release_objs_read_lease(move objs_lease)
         let eff_host_cache = leased_host_cache(host_cache, host_cache_access, objs_lease)
         let direct_release = blood.emit.DevSessionRelease { allow: false }
+        let std_dev_runtime: Option<blood.dev.Layer1Ref> = match h.lib {
+            .Some(lib) => k2_std_dev_runtime_ref(lib, h.target)
+            .None => .None
+        }
         let (assembled, link_obs) = try {
-            qv2_host_image(mut cs, mut disk, h.identity, product, mut link, .Test, native, move sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture, mut direct_release)?
+            qv2_host_image(mut cs, mut disk, h.identity, product, mut link, .Test, native, move sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture, mut direct_release, std_dev_runtime)?
         } catch {
             f => {
                 k2_verdicts_invalidate_native_routes(mut h.verdicts, native, .Declined)

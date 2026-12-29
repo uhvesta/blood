@@ -77,6 +77,23 @@ pub fn dev_resolve_layer1_x64(
     }
 }
 
+/// Resolve the verified macOS Arm64 Layer 1 runtime for a `.Dev` or `.Test` build when a
+/// bundled `std-store` (or private cache when `access is .ReadWrite`) reference is present.
+pub fn dev_resolve_layer1_arm64(
+    std_ref: Option<blood.dev.Layer1Ref>,
+    target: str,
+    access: HostCacheAccess,
+) -> Option<ResolvedLayer1> needs { std.os.Libc, std.sys.Fs } {
+    if !layer1_arm64_target_ok(target) { return .None }
+    if std_ref is .Some(r) && (r.from_std_store || access is .ReadWrite) {
+        let require_private = !r.from_std_store
+        if load_verified_layer1_arm64(r.dir, .Some(r.exports_digest), require_private, r.from_std_store) is .Some(hit) && hit.manifest.target == target {
+            return .Some(hit)
+        }
+    }
+    .None
+}
+
 /// Resolve the provider cache root for `x64` or `arm64`. Never selects a shared
 /// `BLOOD_DEV_PROVISION` or `host_cache` directory when host-cache access is `ReadOnly`
 /// (such as `--frozen`), `BLOOD_VERIFY` is active, or `BLOOD_QUERY_V2_COLD=1` is set; for `x64`,

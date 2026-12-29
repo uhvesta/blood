@@ -1539,7 +1539,7 @@ fn qv2_artifacts(
             let std_dev_runtime: Option<blood.dev.Layer1Ref> = if is_x64 {
                 k2_std_resolve_layer1_ref(env.lib.to_owned(), env.std_cache.to_owned(), env.identity.to_owned(), env.request.to_owned(), "${env.db}/k2-objects", env.host_cache.to_owned(), img_access, triple)
             } else {
-                Option<blood.dev.Layer1Ref>.None
+                k2_std_dev_runtime_ref(env.lib.to_owned(), triple)
             }
             let (published_opt, pre_dev_proof) = qv2_image_with_pre_proof(mut cs, mut disk, root, env.identity, mut link, "${env.db}/k2-objects", env.host_cache.clone(), img_access, std_dev_runtime, out, triple, env.inv.read_only_store, want_receipt, mut sources, no_fallback)?
             if published_opt is .Some(published) {

@@ -104,6 +104,50 @@ priv fn resolved_layer1(dir: str, move manifest: blood.dev.Layer1Exports, from_s
     ResolvedLayer1 { dir: clean, lib_path, manifest, from_std_store, tools: 0u64 }
 }
 
+/// Whether `target` is a safe single path component and a supported `aarch64` macOS target triple.
+pub fn layer1_arm64_target_ok(target: str) -> bool {
+    if target == "" || target.trim() != target || target.contains("..") { return false }
+    let bytes = std.bytes.of_str(target)
+    if (try std.os.validate_single_leaf_bytes_in(true, bytes.view_of())).is_err() { return false }
+    compiler.target_from_triple(target) is .Some(.Aarch64MacOs)
+}
+
+/// Whether `target` is a supported Layer 1 target triple (Linux x64 or macOS arm64).
+pub fn layer1_target_supported(target: str) -> bool {
+    blood.dev_x64.layer1_target_ok(target) || layer1_arm64_target_ok(target)
+}
+
+/// Verify and load a cached or bundled Arm64 Layer 1 directory (`exports.pack` + Mach-O `.dylib`).
+/// Pass `require_private = false` for read-only sealed `std-store` trees and `true` for user-private
+/// `0700` caches.
+pub fn load_verified_layer1_arm64(
+    dir: str,
+    want_exports_digest: Option<blood.Hash>,
+    require_private: bool,
+    from_std_store: bool,
+) -> Option<ResolvedLayer1> needs { std.os.Libc, std.sys.Fs } {
+    if dir == "" || !dir.starts_with("/") || dir.contains("\0") { return .None }
+    let clean = emit_trim_slash(dir)
+    if require_private {
+        let dfd = (try std.os.DirFd.open_dir_nofollow(clean)).ok() ?? return .None
+        defer std.os.DirFd.close_quiet(move dfd)
+        if (try blood.dev.verify_private_dir_fd(dfd)).is_err() { return .None }
+    }
+    let exp_path = "$clean/${blood.dev.LAYER1_EXPORTS_NAME}"
+    let exp_bytes = std.sys.Fs.read_regular_bounded_nofollow(exp_path, blood.dev.LAYER1_EXPORTS_LIMIT) ?? return .None
+    if want_exports_digest is .Some(want) {
+        if blood.digest(blood.dev.LAYER1_EXPORTS_DOMAIN, exp_bytes.view_of()) != want { return .None }
+    }
+    let manifest = blood.dev.layer1_decode_exports(exp_bytes.view_of()) ?? return .None
+    if !layer1_arm64_target_ok(manifest.target) || !manifest.lib_name.ends_with(".dylib") { return .None }
+    let lib_bytes_name = std.bytes.of_str(manifest.lib_name)
+    if (try std.os.validate_single_leaf_bytes_in(false, lib_bytes_name.view_of())).is_err() { return .None }
+    let lib_path = "$clean/${manifest.lib_name}"
+    let lib_bytes = std.sys.Fs.read_regular_bounded_nofollow(lib_path, blood.dev.LAYER1_MAX_LIB_BYTES) ?? return .None
+    if blood.digest("blood.x64.file.v1", lib_bytes.view_of()) != manifest.lib_digest { return .None }
+    .Some(resolved_layer1(clean, move manifest, from_std_store))
+}
+
 /// Verify and load a cached or bundled Layer 1 directory. Pass `require_private = false` for
 /// read-only sealed `std-store` trees (`0755`/`0555`) and `true` for user-private `0700` caches.
 pub fn load_verified_layer1(dir: str, want_exports_digest: Option<blood.Hash>, require_private: bool, from_std_store: bool) -> Option<ResolvedLayer1> needs { std.os.Libc } {
