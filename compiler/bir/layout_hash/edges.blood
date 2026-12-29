@@ -466,8 +466,8 @@ priv fn collect_nominal_edges_in(
     match kind {
         NominalKind.Struct => {
             if use_mod {
-                let .Some(i) = idx.structs.get_view(def) else { return NominalEdges { ordered: [], group: [], has_gap: true } }
-                collect_struct_edges(m_structs[i.to_owned()], types, mut walk)
+                let .Some(i) = idx.structs.get_cloned(def) else { return NominalEdges { ordered: [], group: [], has_gap: true } }
+                collect_struct_edges(m_structs[i], types, mut walk)
             } else {
                 let .Some(s) = env.structs.get_view(def) else { return NominalEdges { ordered: [], group: [], has_gap: true } }
                 collect_struct_edges(s, types, mut walk)
@@ -475,8 +475,8 @@ priv fn collect_nominal_edges_in(
         }
         NominalKind.Enum => {
             if use_mod {
-                let .Some(i) = idx.enums.get_view(def) else { return NominalEdges { ordered: [], group: [], has_gap: true } }
-                collect_enum_edges(m_enums[i.to_owned()], env, types, idx, use_mod, mut walk)
+                let .Some(i) = idx.enums.get_cloned(def) else { return NominalEdges { ordered: [], group: [], has_gap: true } }
+                collect_enum_edges(m_enums[i], env, types, idx, use_mod, mut walk)
             } else {
                 let .Some(e) = env.enums.get_view(def) else { return NominalEdges { ordered: [], group: [], has_gap: true } }
                 collect_enum_edges(e, env, types, idx, use_mod, mut walk)

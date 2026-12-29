@@ -416,8 +416,8 @@ priv fn encode_nominal_body_in(
     match nominal_key_kind(key) {
         NominalKind.Struct => {
             if use_mod {
-                let .Some(i) = idx.structs.get_view(def) else { return false }
-                encode_struct_body(mut out, m_structs[i.to_owned()], def, env, types, m_structs, idx, use_mod, ctx, scc, mut walk)
+                let .Some(i) = idx.structs.get_cloned(def) else { return false }
+                encode_struct_body(mut out, m_structs[i], def, env, types, m_structs, idx, use_mod, ctx, scc, mut walk)
             } else {
                 let .Some(s) = env.structs.get_view(def) else { return false }
                 encode_struct_body(mut out, s, def, env, types, m_structs, idx, use_mod, ctx, scc, mut walk)
@@ -425,8 +425,8 @@ priv fn encode_nominal_body_in(
         }
         NominalKind.Enum => {
             if use_mod {
-                let .Some(i) = idx.enums.get_view(def) else { return false }
-                encode_enum_body(mut out, m_enums[i.to_owned()], types, key, group, ctx, scc, mut walk)
+                let .Some(i) = idx.enums.get_cloned(def) else { return false }
+                encode_enum_body(mut out, m_enums[i], types, key, group, ctx, scc, mut walk)
             } else {
                 let .Some(e) = env.enums.get_view(def) else { return false }
                 encode_enum_body(mut out, e, types, key, group, ctx, scc, mut walk)

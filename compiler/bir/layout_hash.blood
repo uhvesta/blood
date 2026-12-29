@@ -74,8 +74,8 @@ priv fn is_compact_c_handle_row_in(
     let def = start_def
     for step in 0..(FOREIGN_DEPTH + 1) {
         let step_res = if use_mod {
-            let .Some(i) = idx.structs.get_view(def) else { return false }
-            transparent_handle_step(m_structs[i.to_owned()], types, .Plain)
+            let .Some(i) = idx.structs.get_cloned(def) else { return false }
+            transparent_handle_step(m_structs[i], types, .Plain)
         } else {
             let .Some(s) = env.structs.get_view(def) else { return false }
             transparent_handle_step(s, types, .Plain)
