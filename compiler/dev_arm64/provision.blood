@@ -5,12 +5,17 @@ namespace blood.dev_arm64;
 pub const DEV_DYLIB: str = "libblood_rt_dev.dylib"
 /// Subdirectory beneath the arm64 provider cache holding compiled helper `.o` modules.
 pub const PROVIDER_OBJECTS_LEAF: str = "objects"
+/// Subdirectory beneath the arm64 provider cache holding pre-IR content-key -> runtime-hash aliases.
+pub const PROVIDER_PRE_IR_LEAF: str = "pre-ir"
 /// Sibling lock-file suffix guarding provisioning of one `<64hex>` arm64 provider directory.
 pub const PROVIDER_LOCK_SUFFIX: str = ".lock"
 
 /// The Darwin provider's own identity: its object recipe and receipt domain. The source it
 /// consumes is the target-neutral `blood.dev.RuntimeSource`.
 priv const DEV_ABI: str = "blood.dev.arm64.program.v4"
+
+/// Expose the Darwin provider ABI version tag for pre-IR cache key derivation.
+pub fn pre_ir_abi() -> str { DEV_ABI }
 
 struct RuntimePlan {
     hash: str
@@ -728,4 +733,86 @@ pub fn provision(
         provision_runtime(cache, plan, workers, native_pin, .Some(toolchain.clone()))?
     }
     Provisioned { dir, exports: move plan.exports }
+}
+
+@derive(Eq, bind.Pack)
+priv struct PreIrAlias {
+    pre_ir_hash: str
+    runtime_hash: str
+    exports: Vec<str>
+    meta: Vec<u8>
+}
+
+priv fn is_hex_64(s: str) -> bool {
+    if s.len != 64u64 { return false }
+    for i in 0u64..64u64 {
+        let b = s.byte(i)
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+        if !ok { return false }
+    }
+    true
+}
+
+/// Hash the exact Darwin bridge IR and sorted export set produced by `runtime_support` +
+/// `startup_bridges` for `(rt, bridges)`, so pre-IR keys capture bridge shape with zero drift.
+pub fn pre_ir_bridges_digest(rt: compiler.RtInput, bridges: Vec<blood.dev.HelperBridge>) -> Option<blood.Hash> {
+    let target = (try compiler.rt_input_target(rt)).ok() ?? return .None
+    let b = (try blood.dev.runtime_support(.Program, target)).ok() ?? return .None
+    let ok: Option<()> = try {
+        startup_bridges(mut b, bridges)?
+        .Some(())
+    } catch { _ => .None }
+    if ok is .None { return .None }
+    let key = std.hash.Blake3.derive_key("blood.dev.arm64.pre-ir.bridges.v1")
+    hash_input(mut key, b.ir)
+    hash_input(mut key, compiler.sorted_text(b.exports.items_view()))
+    .Some(blood.Hash { bytes: key.finish() })
+}
+
+/// Probe `<cache>/pre-ir/<pre_ir_hash>` for a verified provider directory without creating any
+/// directories. Validates both the alias packet and the target `<cache>/<runtime_hash>` provider
+/// receipt + `libblood_rt_dev.dylib` BLAKE3 digest via `ready_provider_at`.
+pub fn probe_pre_ir(cache: str, pre_ir_hash: str) -> Option<(Provisioned, Vec<u8>)> needs { std.os.Libc } {
+    if cache == "" || !is_hex_64(pre_ir_hash) { return .None }
+    let leaf = blood.dev.strip_trailing_slashes(cache)
+    let root_dir: std.os.DirFd = open_private_dir(leaf) ?? return .None
+    defer std.os.DirFd.close_quiet(move root_dir)
+    let pre_ir_dir: std.os.DirFd = open_private_dir_at(root_dir, PROVIDER_PRE_IR_LEAF) ?? return .None
+    defer std.os.DirFd.close_quiet(move pre_ir_dir)
+    let alias: PreIrAlias = read_packet_at(pre_ir_dir, pre_ir_hash) ?? return .None
+    if alias.pre_ir_hash != pre_ir_hash || !is_hex_64(alias.runtime_hash) { return .None }
+    if !ready_provider_at(root_dir, alias.runtime_hash, alias.exports) { return .None }
+    let root = provide { std.sys.Host } { std.sys.Fs.resolve(leaf) } ?? return .None
+    .Some((Provisioned { dir: "$root/${alias.runtime_hash}", exports: alias.exports }, alias.meta))
+}
+
+/// Persist a best-effort `<cache>/pre-ir/<pre_ir_hash>` alias pointing to an already-verified
+/// `provisioned` provider directory. Never fails the caller on I/O errors.
+pub fn save_pre_ir(cache: str, pre_ir_hash: str, provisioned: Provisioned, meta: Vec<u8>) needs { std.os.Libc } {
+    if cache == "" || !is_hex_64(pre_ir_hash) { return }
+    let runtime_hash = std.path.file_name_in(.Posix, blood.dev.strip_trailing_slashes(provisioned.dir)) ?? return
+    if !is_hex_64(runtime_hash) { return }
+    let _: Option<()> = provide { std.sys.Host } {
+        try {
+            let root = cache_root(cache)?
+            let root_dir: std.os.DirFd = open_private_dir(root)?
+            defer std.os.DirFd.close_quiet(move root_dir)
+            let pre_ir_name = std.bytes.of_str(PROVIDER_PRE_IR_LEAF)
+            try {
+                root_dir.mkdir_at_bytes(pre_ir_name.view_of(), blood.host.PRIVATE_DIR_CREATE_MODE)?
+            } catch {
+                std.os.Errno { code } => if code != std.os.EEXIST { fail io_fault("create pre-ir cache") }
+            }
+            let pre_ir_dir: std.os.DirFd = open_or_tighten_private_dir_at(root_dir, PROVIDER_PRE_IR_LEAF)?
+            defer std.os.DirFd.close_quiet(move pre_ir_dir)
+            let alias = PreIrAlias {
+                pre_ir_hash: pre_ir_hash.clone(),
+                runtime_hash,
+                exports: provisioned.exports.clone(),
+                meta,
+            }
+            write_packet("$root/$PROVIDER_PRE_IR_LEAF/$pre_ir_hash", alias)?
+            .Some(())
+        } catch { _ => .None }
+    }
 }

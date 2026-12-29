@@ -205,3 +205,98 @@ test "emit_direct_worker_ctx_take drains frozen table and parallel provider wave
         assert par.source.helpers[i] == seq.source.helpers[i]
     }
 }
+
+test "dev_provider_pre_ir_key is deterministic and invalidates on any input change" {
+    let target = "aarch64-apple-darwin"
+    let table = efc_sample_table(target, false)?
+    let u_std = ed_sample_fn_unit(301u64)?
+    let u_user = ed_sample_fn_unit(302u64)?
+    table.labels.push((u_std.id, "std.preir.one"))
+    table.labels.push((u_user.id, "app.preir.two"))
+    let ctx = emit_direct_worker_ctx_from_table(move table)?
+    let rt = compiler.RtInput { target: target.clone(), arena_capacity_bytes: 1048576, unchecked_bounds: false }
+    let optimized = Set.new<blood.link.UnitId>()
+    let _ = optimized.insert(u_std.id)
+    let fn_units = Map.new<blood.query.CloseNode, DirectFnUnit>()
+    fn_units.insert(.Inst { memo: u_std.content }, u_std.clone())
+    fn_units.insert(.Inst { memo: u_user.content }, u_user.clone())
+    let consts = Map.new<u8, Vec<ConstShardRow>>()
+    let sources = Map.new<blood.link.UnitId, compiler.UnitSource>()
+    let bridges: Vec<blood.dev.HelperBridge> = []
+    let edges: Vec<blood.dev.UnitEdge> = []
+    let pool = GluePool {}
+    let ck: Vec<u8> = [1u8, 2u8, 3u8]
+    let lk: Vec<u8> = [4u8, 5u8, 6u8]
+    let deps: Vec<u8> = [7u8]
+    let args: Vec<str> = ["-lm"]
+
+    let base = dev_provider_pre_ir_key(
+        ctx, "/usr/bin/clang", ck.view_of(), lk.view_of(), rt, "; entry",
+        consts, fn_units, optimized, sources, bridges, edges, pool, deps.view_of(), args.view_of(),
+    ) ?? { assert false; return }
+    let again = dev_provider_pre_ir_key(
+        ctx, "/usr/bin/clang", ck.view_of(), lk.view_of(), rt, "; entry",
+        consts, fn_units, optimized, sources, bridges, edges, pool, deps.view_of(), args.view_of(),
+    ) ?? { assert false; return }
+    assert base == again && base.len == 64u64
+
+    // 1. Changing unit content_digest misses.
+    let fn_units_mut = fn_units.clone()
+    let u_mod = u_std.clone()
+    u_mod.content_digest = ed_hash(9999u64)
+    fn_units_mut.insert(.Inst { memo: u_std.content }, u_mod)
+    let k_unit = dev_provider_pre_ir_key(
+        ctx, "/usr/bin/clang", ck.view_of(), lk.view_of(), rt, "; entry",
+        consts, fn_units_mut, optimized, sources, bridges, edges, pool, deps.view_of(), args.view_of(),
+    ) ?? { assert false; return }
+    assert k_unit != base
+
+    // 2. Changing toolchain compile_key misses.
+    let ck2: Vec<u8> = [1u8, 2u8, 9u8]
+    let k_tc = dev_provider_pre_ir_key(
+        ctx, "/usr/bin/clang", ck2.view_of(), lk.view_of(), rt, "; entry",
+        consts, fn_units, optimized, sources, bridges, edges, pool, deps.view_of(), args.view_of(),
+    ) ?? { assert false; return }
+    assert k_tc != base
+
+    // 3. Changing glue pool misses.
+    let pool2 = GluePool {}
+    pool2.decls.insert("g0", "declare void @g0()")
+    let k_glue = dev_provider_pre_ir_key(
+        ctx, "/usr/bin/clang", ck.view_of(), lk.view_of(), rt, "; entry",
+        consts, fn_units, optimized, sources, bridges, edges, pool2, deps.view_of(), args.view_of(),
+    ) ?? { assert false; return }
+    assert k_glue != base
+
+    // 4. Changing edges misses.
+    let edges2: Vec<blood.dev.UnitEdge> = [blood.dev.UnitEdge { symbol: "_fn_a", target: .Body(0u32) }]
+    let k_edge = dev_provider_pre_ir_key(
+        ctx, "/usr/bin/clang", ck.view_of(), lk.view_of(), rt, "; entry",
+        consts, fn_units, optimized, sources, bridges, edges2, pool, deps.view_of(), args.view_of(),
+    ) ?? { assert false; return }
+    assert k_edge != base
+
+    // 5. Changing package link args misses.
+    let args2: Vec<str> = ["-lz"]
+    let k_args = dev_provider_pre_ir_key(
+        ctx, "/usr/bin/clang", ck.view_of(), lk.view_of(), rt, "; entry",
+        consts, fn_units, optimized, sources, bridges, edges, pool, deps.view_of(), args2.view_of(),
+    ) ?? { assert false; return }
+    assert k_args != base
+
+    // 6. Changing entry IR misses.
+    let k_entry = dev_provider_pre_ir_key(
+        ctx, "/usr/bin/clang", ck.view_of(), lk.view_of(), rt, "; entry2",
+        consts, fn_units, optimized, sources, bridges, edges, pool, deps.view_of(), args.view_of(),
+    ) ?? { assert false; return }
+    assert k_entry != base
+
+    // 7. `dev_provider_pre_ir_allowed` respects safety gates.
+    provide { std.os.Libc } {
+        assert !dev_provider_pre_ir_allowed(true, target, "/cache", false, true)
+        assert !dev_provider_pre_ir_allowed(false, target, "", false, true)
+        assert !dev_provider_pre_ir_allowed(false, target, "/cache", true, true)
+        assert !dev_provider_pre_ir_allowed(false, target, "/cache", false, false)
+        assert !dev_provider_pre_ir_allowed(false, "x86_64-unknown-linux-gnu", "/cache", false, true)
+    }
+}
