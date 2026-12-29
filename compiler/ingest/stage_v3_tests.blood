@@ -3911,3 +3911,10 @@ test "stage_v3: frozen-only base runs any_reclassified across package-table flip
     let u_new_der = sv3_unit("app/d.blood", "namespace app;\npub fn gd() {}\n@deriver(gd, outputs: [\"struct {T}Out\"]) pub trait D {}\n")
     assert sv3_stage_unsupported(split_pkgs, [.Upsert { unit: u_new_der }], plain_base)
 }
+
+test "stage_v3: sv3_keep_surfs_limit caps parallel M1 surface retention in efficient mode" {
+    assert sv3_keep_surfs_limit(1, false) == SV3_KEEP_SURF_MAX_BYTES
+    assert sv3_keep_surfs_limit(4, false) == SV3_KEEP_SURF_PAR_MAX_BYTES
+    assert sv3_keep_surfs_limit(1, true) == SV3_KEEP_SURF_MAX_BYTES
+    assert sv3_keep_surfs_limit(4, true) == SV3_KEEP_SURF_MAX_BYTES
+}

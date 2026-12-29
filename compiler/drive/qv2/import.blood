@@ -1356,12 +1356,12 @@ priv fn qv2_draft(d: ImportDecl, move sealed: blood.ingest.SealedDraft, cand: bl
 /// Only a logical batch may leave it; a refused claim leaves the branch untouched. `packages`
 /// names the manifest each binder `PackageId` belongs to, and `registry` collects the logical
 /// declarations the host resolves roots against (`qv2_host_roots`, `qv2_runtime`).
-pub fn import_query_edits(mut owner: blood.store_v2.Session, lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, continuity: Vec<Continuity>, workers: u64, packages: Map<blood.PackageId, str>, mut registry: Vec<V2Decl>, mut sites: ImportSites, test_paths: Set<str> = Set.new()) -> Vec<blood_core.EditOp> needs { std.sys.Fs } fails { ImportFault } {
+pub fn import_query_edits(mut owner: blood.store_v2.Session, lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, continuity: Vec<Continuity>, workers: u64, packages: Map<blood.PackageId, str>, mut registry: Vec<V2Decl>, mut sites: ImportSites, test_paths: Set<str> = Set.new(), efficient: bool = false) -> Vec<blood_core.EditOp> needs { std.sys.Fs } fails { ImportFault } {
     let index = blood.query.MethodIndex {}
-    import_query_batch(mut owner, lib, delta, rule, continuity, workers, packages, mut registry, mut sites, mut index, .None, test_paths)?
+    import_query_batch(mut owner, lib, delta, rule, continuity, workers, packages, mut registry, mut sites, mut index, .None, test_paths, efficient)?
 }
 
-fn import_query_batch(mut owner: blood.store_v2.Session, lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, continuity: Vec<Continuity>, workers: u64, packages: Map<blood.PackageId, str>, mut registry: Vec<V2Decl>, mut sites: ImportSites, mut index: blood.query.MethodIndex, move frozen: Option<blood.ingest.FrozenNames>, test_paths: Set<str> = Set.new()) -> Vec<blood_core.EditOp> needs { std.sys.Fs } fails { ImportFault } {
+fn import_query_batch(mut owner: blood.store_v2.Session, lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, continuity: Vec<Continuity>, workers: u64, packages: Map<blood.PackageId, str>, mut registry: Vec<V2Decl>, mut sites: ImportSites, mut index: blood.query.MethodIndex, move frozen: Option<blood.ingest.FrozenNames>, test_paths: Set<str> = Set.new(), efficient: bool = false) -> Vec<blood_core.EditOp> needs { std.sys.Fs } fails { ImportFault } {
     let pkgs = delta.pkgs.clone()
 
     // ---- the branch this batch is judged against --------------------------------------------
@@ -1396,8 +1396,8 @@ fn import_query_batch(mut owner: blood.store_v2.Session, lib: QueryStd, delta: b
     let cand = try {
         if frozen is .Some(names) {
             let mounted = blood.ingest.NameIndex { pkgs: pkgs.clone(), frozen: move names }
-            blood.ingest.stage_mounted(delta, rule, workers, move mounted)?
-        } else { lib.stage(delta, rule, workers)? }
+            blood.ingest.stage_mounted(delta, rule, workers, move mounted, .Skip, efficient)?
+        } else { lib.stage(delta, rule, workers, .Skip, efficient)? }
     } catch {
         blood.drive_core.Corrupt { .. } => fail ImportFault.Query(.Invalid)
         blood.Unsupported { .. } => fail ImportFault.Query(.Unavailable)

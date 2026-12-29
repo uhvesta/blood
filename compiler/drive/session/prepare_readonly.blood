@@ -552,6 +552,7 @@ priv fn qv2_b2b_prepare_with_program(
                 import_query_edits(
                     mut owner, lib, capture.delta, .WhenClean, [], workers,
                     program.names, mut decls, mut sites, capture.test_paths,
+                    blood.drive_core.efficient_mode(),
                 )?
             } catch {
                 fault => {
@@ -603,6 +604,8 @@ priv fn qv2_b2b_prepare_with_program(
     let _ = try { blood.query.ingest_mounted(mut owner, move imported, move prefix)? } catch {
         fault => return .Err(.Fatal(qv2_b2b_qfault(fault, fmt)))
     }
+    capture.delta.ops = []
+    if blood.query.release_should_trim(std.perf.rss_bytes()) { let _ = std.rt.trim_heap() }
     if !(cmd is .Bench { .. }) && sites.library.records() != 0 {
         decls = k2_prepared_decls(mut owner, request.cache_dir, move decls, sites)
     }

@@ -59,13 +59,13 @@ pub const SV3_KEEP_SURF_PAR_MAX_BYTES: u64 = 134217728
 /// Bind project sources against the mounted declarations, not against a
 /// reconstruction of their source files. The worker count still belongs to the host.
 /// Under `StageMeta.Projection`, metadata covers only `delta`, not retained entries of `names`.
-pub fn stage_mounted(delta: IngestDelta, rule: CommitRule, workers: u64, move names: NameIndex, meta: StageMeta = .Skip) -> Candidate fails { blood.drive_core.Corrupt, blood.Unsupported } {
-    stage_seeded(delta, rule, workers, .Some(move names), meta)?
+pub fn stage_mounted(delta: IngestDelta, rule: CommitRule, workers: u64, move names: NameIndex, meta: StageMeta = .Skip, efficient: bool = false) -> Candidate fails { blood.drive_core.Corrupt, blood.Unsupported } {
+    stage_seeded(delta, rule, workers, .Some(move names), meta, efficient)?
 }
 
 /// K2 needs declaration spellings while M1 still has the parsed syntax.
-pub fn stage_projected(delta: IngestDelta, rule: CommitRule, workers: u64, meta: StageMeta = .Skip) -> Candidate fails { blood.drive_core.Corrupt, blood.Unsupported } {
-    stage_seeded(delta, rule, workers, .None, meta)?
+pub fn stage_projected(delta: IngestDelta, rule: CommitRule, workers: u64, meta: StageMeta = .Skip, efficient: bool = false) -> Candidate fails { blood.drive_core.Corrupt, blood.Unsupported } {
+    stage_seeded(delta, rule, workers, .None, meta, efficient)?
 }
 
 /// Report `Corrupt` before `Unsupported` whenever staged names overlap the mounted frozen library.
@@ -200,13 +200,20 @@ priv fn sv3_dup_candidate(move ix: NameIndex, move diff: IndexDiff, move faults:
     }
 }
 
-priv fn sv3_keep_surfs(units: UnitList, workers: u64, count: u64) -> bool {
+/// Max total source bytes for keeping M1's parsed `Surface`s alive into M2.
+/// In `--efficient` mode, cap at `SV3_KEEP_SURF_MAX_BYTES` (4 MiB) even when parallel so large
+/// workspaces do not hold thousands of parsed ASTs simultaneously in RAM.
+pub fn sv3_keep_surfs_limit(chunks: u64, efficient: bool) -> u64 {
+    if chunks > 1 && !efficient { SV3_KEEP_SURF_PAR_MAX_BYTES } else { SV3_KEEP_SURF_MAX_BYTES }
+}
+
+priv fn sv3_keep_surfs(units: UnitList, workers: u64, count: u64, efficient: bool) -> bool {
     // One parse per file: M1 keeps each file's `Surface` for M2 while the total source stays
     // within budget: 128 MiB (`SV3_KEEP_SURF_PAR_MAX_BYTES`) when M2 forks, 4 MiB
-    // (`SV3_KEEP_SURF_MAX_BYTES`) on one thread. A stage over budget parses each file again in M2
-    // instead of holding every file's syntax at once.
+    // (`SV3_KEEP_SURF_MAX_BYTES`) on one thread or in `--efficient` mode. A stage over budget
+    // parses each file again in M2 instead of holding every file's syntax at once.
     let chunks = fb_chunks(workers, count)
-    let limit: u64 = if chunks > 1 { SV3_KEEP_SURF_PAR_MAX_BYTES } else { SV3_KEEP_SURF_MAX_BYTES }
+    let limit: u64 = sv3_keep_surfs_limit(chunks, efficient)
     let src_bytes: u64 = 0
     for i in 0..count {
         src_bytes = src_bytes + fb_unit_text_len(units, i)
@@ -950,10 +957,10 @@ priv fn sv3_fold_and_stage_records(
     cand
 }
 
-priv fn stage_seeded(delta: IngestDelta, rule: CommitRule, workers: u64, move initial: Option<NameIndex>, meta: StageMeta) -> Candidate fails { blood.drive_core.Corrupt, blood.Unsupported } {
+priv fn stage_seeded(delta: IngestDelta, rule: CommitRule, workers: u64, move initial: Option<NameIndex>, meta: StageMeta, efficient: bool = false) -> Candidate fails { blood.drive_core.Corrupt, blood.Unsupported } {
     let op_order = stage_v3_affected_ops(delta)
     let units = UnitList.Ops { ops: delta.ops.view_of(), order: op_order.view_of() }
-    let flags = Sv3StageFlags { keep_surfs: sv3_keep_surfs(units, workers, op_order.len()), keep_projection_meta: meta is .Projection }
+    let flags = Sv3StageFlags { keep_surfs: sv3_keep_surfs(units, workers, op_order.len(), efficient), keep_projection_meta: meta is .Projection }
     let base_ix = sv3_seed_base_index(move initial)
     let need = M1Needs { project: true, lazy_meta: flags.keep_surfs || base_ix.frozen.members.slots.len() > 0 }
     let (infos, cached_surfs) = frozen_m1_par_inner_list(units, workers, need, flags.keep_surfs)

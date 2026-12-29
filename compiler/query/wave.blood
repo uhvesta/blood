@@ -3211,6 +3211,7 @@ priv fn finish_wave_scratch(mut wave: Wave, is_roots: bool) {
     wave.memo = move kept
     wave.pending = []
     if wave.issues.len() != 0 || wave.gap is .Some { wave.planner = PlannerTrace {} }
+    if release_should_trim(std.perf.rss_bytes()) { let _ = std.rt.trim_heap() }
 }
 
 /// Evaluate additional deduplicated `.Roots` on a clean, pinned `.ReadOnly` wave without

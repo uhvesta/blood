@@ -1037,6 +1037,7 @@ priv struct CheckoutImport {
     priv retry: CheckoutRetry
     priv errors: blood.diag.ErrorLimit
     priv format: blood.diag.RenderFormat
+    priv efficient: bool = false
 }
 
 priv enum CheckoutProjection { Complete, Projected(str) }
@@ -1061,7 +1062,7 @@ priv fn qv2_import_checkout(
     mut capture: QueryCapture, mut decls: Vec<V2Decl>, mut sites: ImportSites, options: CheckoutImport,
 ) -> (Vec<blood_core.EditOp>, CheckoutProjection) needs { std.sys.Fs } fails { ImportFault } {
     try {
-        let edits = import_query_edits(mut owner, lib, capture.delta, options.rule, [], options.workers, program.names, mut decls, mut sites, capture.test_paths)?
+        let edits = import_query_edits(mut owner, lib, capture.delta, options.rule, [], options.workers, program.names, mut decls, mut sites, capture.test_paths, options.efficient)?
         (move edits, .Complete)
     } catch {
         fault => {
@@ -1074,7 +1075,7 @@ priv fn qv2_import_checkout(
             }
             let test_paths = qv2_filter_test_paths(capture.test_paths, delta.ops.view_of())
             let edits = try {
-                import_query_edits(mut owner, lib, delta, options.rule, [], options.workers, program.names, mut decls, mut sites, test_paths)?
+                import_query_edits(mut owner, lib, delta, options.rule, [], options.workers, program.names, mut decls, mut sites, test_paths, options.efficient)?
             } catch {
                 retry => {
                     if retry is .Rejected(_) { fail fault }
