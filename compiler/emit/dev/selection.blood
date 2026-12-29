@@ -1415,6 +1415,11 @@ pub fn dev_selection_image(mut cs: blood.query.QuerySession, product: blood_core
     let .Some(backend) = dev_image_backend(purpose, link.request.target, opts, strict)? else { return .None }
     let stream = dev_stream_for(product, purpose, opts, identity.emitter, identity.image, path, true)
     let contract = dev_image_contract(cs, .Single(product), backend, purpose, opts, identity, selection_provider(link))
+    if stream is .Some(held) && !blood.drive_core.env_is_one("BLOOD_DEV_FRESH") {
+        if selection_patch_with(mut cs, contract, link.units, sources, held, path, start, strict)? is .Some(published) {
+            return .Some(published)
+        }
+    }
     let no_release = DevSessionRelease {}
     dev_image_for(mut cs, move contract, link.units.clone(), stream, opts, path, sources.clone(), move package, start, strict, mut no_release)?
 }
