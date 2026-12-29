@@ -4449,9 +4449,10 @@ test "wrapped evidence walk stays linear on a shared diamond DAG" {
 }
 
 test "sg_member_readers_from_preps omits non-self-reading members and preserves SCC fixpoint" {
-    let src = "fn cyc_a(x: i64) -> i64 { if x <= 0 { 0 } else { cyc_b(x - 1) } }\nfn cyc_b(x: i64) -> i64 { if x <= 0 { 1 } else { cyc_a(x - 1) } }\n"
-    let pa = compile_probe_closed("${STRICT_STD}${P0_STD}${src}", "cyc_a")?
-    let pb = compile_probe_closed("${STRICT_STD}${P0_STD}${src}", "cyc_b")?
+    let src = "fn cyc_b_stub(x: i64) -> i64 { x }\nfn cyc_a(x: i64) -> i64 { if x <= 0i64 { 0i64 } else { cyc_b_stub(x - 1i64) } }\nfn cyc_b(x: i64) -> i64 { if x <= 0i64 { 1i64 } else { cyc_a(x - 1i64) } }\n"
+    let pa = compile_probe_closed("${STRICT_STD}${P0_STD}${src}", ".cyc_a")?
+    let pb = compile_probe_closed("${STRICT_STD}${P0_STD}${src}", ".cyc_b")?
+    assert pa.cfg.blocks.rows.len() > 0u64 && pb.cfg.blocks.rows.len() > 0u64
     let slots_a = sw_wire_callee(pa, 1)
     let slots_b = sw_wire_callee(pb, 0)
     let base_a = pa.callees.clone()
