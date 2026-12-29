@@ -26,6 +26,7 @@ pub fn dev_cold(move plan: DevPlan, path: str, move request: DevCold, planner_st
         }
     }
     let toolchain = dev_arm64_capture_toolchain(request.clang, request.toolchain)?
+    if blood.drive_core.efficient_mode() { let _ = std.rt.trim_heap() }
     let provider = blood.dev_arm64.provision(
         request.cache, move source, request.clang, toolchain, request.workers, request.native_pin,
     )?
