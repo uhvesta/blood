@@ -405,7 +405,7 @@ priv fn dev_provider_request_with(
                             toolchain: inp.cc.version,
                             workers: inp.workers,
                             pre_ir_hit: .Some(provisioned),
-                            pre_ir_key: .Some(k),
+                            pre_ir_key: .Some(k.clone()),
                             pre_ir_writable: false,
                             captured_toolchain: move captured_toolchain,
                         }
