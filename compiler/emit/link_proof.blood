@@ -63,8 +63,11 @@ pub struct NativeBuildProof {
     priv target_flag: str = ""
     priv cwd: Option<str> = .None
     priv sys_sdk_exempt: Vec<str> = []
-    /// Constructor/destructor section classification across compiled `jobs` and `native_objs`,
-    /// scanned from the exact bytes authenticated and hashed into `input_digest`.
+    /// Constructor/destructor section classification across compiled `jobs`, `native_objs`, and
+    /// (on non-`.StaticLib` links) non-explicit POSIX implicit-library hits in `user_ldirs`
+    /// (where non-relocatable shared images yield `.Unknown`) plus their drained transitive ELF
+    /// `.deplibs`, scanned from the exact bytes authenticated and hashed into `input_digest`.
+    /// Explicit `-l`, `optional=`, `-framework`, and positional `ld_flags` inputs are excluded.
     pub init_sections: NativeBuildProof.InitSections
 }
 
@@ -78,8 +81,8 @@ pub enum NativeBuildProof.InitSections {
 }
 
 priv const OUTPUT_FILE_DOMAIN: str = "b2.output.file.v1"
-priv const NATIVE_INPUTS_DOMAIN: str = "blood.native.inputs.v13"
-priv const NATIVE_SPEC_DOMAIN: str = "blood.native.spec.v3"
+priv const NATIVE_INPUTS_DOMAIN: str = "blood.native.inputs.v14"
+priv const NATIVE_SPEC_DOMAIN: str = "blood.native.spec.v4"
 priv const OUTPUT_READ_CHUNK: u64 = 262_144
 
 /// Host environment variables hashed with presence and raw bytes into native link proofs.
@@ -237,6 +240,7 @@ priv fn lp_spec_digest(spec: NativeLinkSpec, cc_path: str, objs_dir: str) -> blo
         lp_hash_vec(mut m, "unit_src", u.sources)
         lp_hash_vec(mut m, "unit_flg", u.c_flags)
         lp_hash_vec(mut m, "unit_inc", u.include_dirs)
+        lp_hash_vec(mut m, "unit_arch", u.archive_roots)
     }
     lp_hash_vec(mut m, "nobjs", spec.inputs.native_objs)
     lp_hash_vec(mut m, "libs", spec.inputs.libs)
@@ -424,7 +428,7 @@ priv fn lp_proof_inputs_hold(
             nplan.objs_dir, eff_host, j.key, native_job_host_cacheable(j),
         )
         if j.tier != want_tier || j.obj != want_obj { return false }
-        if j.force || j.uncertain || j.external != s.external || j.pkg != s.pkg || j.confine_root != s.confine_root {
+        if j.force || j.uncertain || j.external != s.external || j.pkg != s.pkg || j.confine_root != s.confine_root || j.archive_roots != s.archive_roots {
             return false
         }
         if native_source_path_hazard(s.path) || native_flags_hazard(s.flags) is .Some { return false }
@@ -799,7 +803,8 @@ priv fn native_link_proof_agrees(
 }
 
 /// Shared link-and-fault-mapping body for [[link_native_test_package]] and
-/// [[link_and_prove_test_package]].
+/// [[link_and_prove_test_package]]. Propagates `NativeFault` unflattened; converts `LinkFault`,
+/// `Errno`, `NotFound`, and `IoFailed` into `Fault`.
 priv fn link_test_package_with_mode(
     plan: blood.drive_core.LinkPlan,
     spec: NativeLinkSpec,
@@ -811,7 +816,7 @@ priv fn link_test_package_with_mode(
     mode: TestLinkProofMode,
     host_cache: Option<str>,
     host_cache_access: HostCacheAccess,
-) -> (blood.drive_core.LinkReceipt, u64, Option<NativeBuildProof>) needs { std.os.Libc } fails { blood.drive_core.Fault } {
+) -> (blood.drive_core.LinkReceipt, u64, Option<NativeBuildProof>) needs { std.os.Libc } fails { blood.drive_core.Fault, NativeFault } {
     try {
         match mode {
             .Skip => {
@@ -853,9 +858,9 @@ priv fn link_test_package_with_mode(
     } catch {
         blood.drive_core.LinkFault.Spawn { at, path } => fail link_fault_to_fault(.Spawn { at, path })
         blood.drive_core.LinkFault.Cc { at, exit, stderr } => fail link_fault_to_fault(.Cc { at, exit, stderr })
-        NativeFault.Spawn { at, path } => fail native_fault_to_fault(.Spawn { at, path })
-        NativeFault.Cc { at, exit, stderr } => fail native_fault_to_fault(.Cc { at, exit, stderr })
-        NativeFault.Io { op, code, path } => fail native_fault_to_fault(.Io { op, code, path })
+        NativeFault.Spawn { at, path } => fail NativeFault.Spawn { at, path }
+        NativeFault.Cc { at, exit, stderr } => fail NativeFault.Cc { at, exit, stderr }
+        NativeFault.Io { op, code, path } => fail NativeFault.Io { op, code, path }
         std.os.Errno { code } => fail blood.drive_core.build_fault_word(.Lower, test_name, "native link ${io_errno_text(code)}", .Emit)
         NotFound {} => fail blood.drive_core.build_fault_word(.Lower, test_name, "native link input is missing", .Emit)
         blood.drive_core.IoFailed { path, code } => fail blood.drive_core.build_fault_word(.Lower, test_name, "native link $path: ${io_errno_text(code)}", .Emit)
@@ -868,8 +873,9 @@ priv fn link_test_package_with_mode(
 /// `.None` if inputs could not be proved or the snapshots disagree, while completing the link. Like
 /// [[link_package_with_proof]], external inputs are passed by path rather than staged, so a change
 /// reverted before the post-link snapshot is not detected.
-/// Also returns the count of native C/ObjC compiles spawned (matching
-/// [[link_native_test_package]]). `host_cache_access` defaults to `.ReadOnly`; callers sharing a
+/// Also returns the count of native C/ObjC compiles spawned and propagates `NativeFault`
+/// unflattened (matching [[link_native_test_package]]); other link failures convert to `Fault`.
+/// `host_cache_access` defaults to `.ReadOnly`; callers sharing a
 /// pruned `host_cache` must hold the shared `objs/` reader lease across compile, link, and
 /// `dsymutil`.
 pub fn link_and_prove_test_package(
@@ -882,7 +888,7 @@ pub fn link_and_prove_test_package(
     test_name: str,
     host_cache: Option<str> = .None,
     host_cache_access: HostCacheAccess = .ReadOnly,
-) -> (Option<NativeBuildProof>, u64) needs { std.os.Libc } fails { blood.drive_core.Fault } {
+) -> (Option<NativeBuildProof>, u64) needs { std.os.Libc } fails { blood.drive_core.Fault, NativeFault } {
     let (_, spawned, proved) = link_test_package_with_mode(
         plan, spec, objs_dir, cc_path, cc, mut disk, test_name, .Prove,
         host_cache, host_cache_access,
@@ -902,18 +908,33 @@ pub struct NativeBuildProof.DevGuard {
 
 /// Capture a pre-link `.Test` proof for `package` using `package`'s pinned compiler identity and
 /// ordered compiled `c_sources` objects. Returns `.None` when `package` was not pinned on a system
-/// disk, when `opts.dev_backend` is `.X64`, when the pinned `native_objs` do not start with
-/// `opts.link.inputs.native_objs`, or when the source spec cannot be proved.
+/// disk, when `dev_backend_for(opts)` resolves to `.X64`, when `opts`'s `target`, `objs_dir`,
+/// `cc_path`, or non-`native_objs` `link.inputs` fields differ from the pin, when the pinned
+/// `native_objs` do not start with `opts.link.inputs.native_objs`, or when the source spec cannot
+/// be proved.
 pub fn NativeBuildProof.begin_dev(
     opts: ConductBuildOptions,
     package: DevPackage,
     mut disk: blood.drive_core.Disk,
 ) -> Option<NativeBuildProof.DevGuard> needs { std.os.Libc } {
-    if !disk.is_system() || opts.dev_backend is .Some(.X64) || !package.proved { return .None }
+    if !disk.is_system() || !package.proved { return .None }
     let .Some(pin) = package.native_pin else { return .None }
-    if !pin.disk_is_system { return .None }
-    let declared = opts.link.inputs.native_objs
-    let pinned = pin.spec.inputs.native_objs
+    if !pin.disk_is_system || dev_backend_for(opts) is .X64 { return .None }
+    if pin.target != opts.target || pin.objs_dir != opts.objs_dir || pin.cc_path != opts.cc_path {
+        return .None
+    }
+    let blood.drive_core.LinkInputs {
+        native_objs: declared, libs, lib_dirs, frameworks, ld_flags, win_res,
+    } = opts.link.inputs
+    let blood.drive_core.LinkInputs {
+        native_objs: pinned, libs: pin_libs, lib_dirs: pin_lib_dirs,
+        frameworks: pin_frameworks, ld_flags: pin_ld_flags, win_res: pin_win_res,
+    } = pin.spec.inputs
+    if libs != pin_libs || lib_dirs != pin_lib_dirs || frameworks != pin_frameworks
+        || ld_flags != pin_ld_flags || win_res != pin_win_res
+    {
+        return .None
+    }
     if pinned.len() < declared.len() { return .None }
     for i in 0..declared.len() {
         if pinned[i] != declared[i] { return .None }

@@ -36,9 +36,9 @@ fn k2_cohort_lane(t: blood.runner.SelectedTest, step: K2DirectStep, policy: bloo
 enum K2CohortArtifact {
     Image(blood.emit.DevImage, blood.emit.NativeLinkSpec)
     Binary(str)
-    /// Cached shard-receipt verification reported a reuse conflict; every cohort member refuses
-    /// with the rendered fault instead of falling back to singleton execution.
-    ReuseConflict(str)
+    /// Cohort-wide failure (shard-receipt reuse conflict or package-wide native C/ObjC compile
+    /// error); every cohort member refuses with the rendered fault without singleton fallback.
+    Refused(str)
     /// Cohort could not be assembled (e.g. <= 1 eligible member, conflict, or trap);
     /// callers fall back cleanly to the singleton route before any execution.
     Singleton
@@ -46,7 +46,7 @@ enum K2CohortArtifact {
 
 priv enum K2CohortEmit {
     Built(ObservedNativeProof)
-    ReuseConflict(blood.drive_core.Fault)
+    Refused(blood.drive_core.Fault)
     Failed
 }
 
@@ -353,6 +353,12 @@ priv fn k2_record_cohort_release_dbg(
     true
 }
 
+priv enum DirectCohort {
+    Built(Option<blood.emit.DevImage>, ObservedNativeProof)
+    Refused(blood.drive_core.Fault)
+    Failed
+}
+
 fn k2_build_cohort_in_session(
     mut disk: blood.drive_core.Disk,
     env: K2CohortBuildEnv,
@@ -438,7 +444,13 @@ fn k2_build_cohort_in_session(
             .Some(lib) => k2_std_dev_runtime_ref(lib, h.target)
             .None => .None
         }
-        let assembled = try qv2_host_batch_image_with_release(mut cs, mut disk, h.identity, move batch, .Test, env.native, move sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), "cohort:${env.key.pkg}", capture, mut direct_release, std_dev_runtime)
+        let assembled: DirectCohort = try {
+            let (img, obs) = qv2_host_batch_image_cohort(mut cs, mut disk, h.identity, move batch, .Test, env.native, move sources, dev_cache, eff_host_cache, host_cache_access, dest, Option<blood.emit.DevBackend>.Some(backend), "cohort:${env.key.pkg}", capture, mut direct_release, std_dev_runtime)?
+            .Built(img, obs)
+        } catch {
+            CohortRefusal { fault } => .Refused(fault)
+            HostRefusal { .. } => .Failed
+        }
         if direct_release.released { session_state = .Released }
         let emit_ns = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
         if emit_ns > 0 && k2_wants_slow_items(prof) {
@@ -448,7 +460,7 @@ fn k2_build_cohort_in_session(
             blood.drive_core.RunProfile.exclude_observer_allocs(mut prof, a0, b0)
         }
         match move assembled {
-            .Ok((.Some(done), link_obs)) => {
+            .Built(.Some(done), link_obs) => {
                 if !direct_valid || (done is .X64(x) && !(x.roots is .Tests(slots) && slots.len() == expected_slots)) {
                     k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, env.native, link_obs)
                     return K2PreparedCohort.singleton()
@@ -465,13 +477,20 @@ fn k2_build_cohort_in_session(
                 let trimmed = blood.emit.dev_image_trim_for_exec(move done)
                 return K2PreparedCohort { artifact: .Image(trimmed, env.native.to_owned()), cases: move direct_cases }
             }
-            .Ok((.None, link_obs)) => {
+            .Built(.None, link_obs) => {
                 k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, env.native, link_obs)
                 if h.policy.strict || h.policy.jit { return K2PreparedCohort.singleton() }
                 direct_sources = move direct_release.fallback_sources
                 direct_fallback_closed = move direct_release.fallback_closed
             }
-            .Err(_) => {
+            .Refused(fault) => {
+                k2_verdicts_invalidate_native_routes(mut h.verdicts, env.native, .Declined)
+                if direct_valid {
+                    return K2PreparedCohort { artifact: .Refused(blood.diag.render_fault(fault, .Compact)), cases: move direct_cases }
+                }
+                return K2PreparedCohort.singleton()
+            }
+            .Failed => {
                 k2_verdicts_invalidate_native_routes(mut h.verdicts, env.native, .Declined)
                 return K2PreparedCohort.singleton()
             }
@@ -538,7 +557,7 @@ fn k2_build_cohort_in_session(
         try {
             K2CohortEmit.Built(k2_emit_cached_test_binary(mut disk, move closed, rep, h, objs_dir, env.cold, env.native, sources, dir, bin, mut prof, mut phase, capture)?)
         } catch {
-            K2ReuseConflict { fault } => K2CohortEmit.ReuseConflict(fault)
+            CohortRefusal { fault } => K2CohortEmit.Refused(fault)
             blood.drive_core.Fault { .. } => K2CohortEmit.Failed
         }
     } else {
@@ -546,7 +565,8 @@ fn k2_build_cohort_in_session(
             blood.runner.selected_test_binary(mut disk, move closed, rep, h.identity.emitter, env.native, sources, dir, bin, mut prof, mut phase)?
             K2CohortEmit.Built(.Missing)
         } catch {
-            blood.drive_core.Fault { .. } => K2CohortEmit.Failed
+            blood.emit.NativeFault.Cc { at, exit, stderr } => K2CohortEmit.Refused(blood.emit.native_fault_to_fault(.Cc { at, exit, stderr }))
+            blood.emit.NativeFault.Spawn { .. } | blood.emit.NativeFault.Io { .. } | blood.drive_core.Fault { .. } => K2CohortEmit.Failed
         }
     }
     let _ = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
@@ -559,9 +579,9 @@ fn k2_build_cohort_in_session(
     }
     let link_obs = match move built {
         .Built(obs) => obs
-        .ReuseConflict(fault) => {
+        .Refused(fault) => {
             k2_verdicts_invalidate_native_routes(mut h.verdicts, env.native, .Declined)
-            return K2PreparedCohort { artifact: .ReuseConflict(blood.diag.render_fault(fault, .Compact)), cases }
+            return K2PreparedCohort { artifact: .Refused(blood.diag.render_fault(fault, .Compact)), cases }
         }
         .Failed => {
             k2_verdicts_invalidate_native_routes(mut h.verdicts, env.native, .Declined)
@@ -645,7 +665,7 @@ fn k2_try_cohort_exec(
     match prepared.artifact {
         .Image(done, nat) => .Some(.Image(done.clone(), nat.clone(), member.validated))
         .Binary(bin) => .Some(.Binary(bin.clone(), member.validated))
-        .ReuseConflict(text) => fail HostRefusal { text: text.clone() }
+        .Refused(text) => fail HostRefusal { text: text.clone() }
         .Singleton => .None
     }
 }
